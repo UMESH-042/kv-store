@@ -1,0 +1,12 @@
+{
+  "version": "2.0.0",
+  "tasks": [{
+    "label": "Build and test kv-store",
+    "type": "process",
+    "command": "cmd.exe",
+    "args": ["/d", "/c", "build.cmd"],
+    "options": {"cwd": "${workspaceFolder}"},
+    "problemMatcher": ["$msCompile", "$gcc"],
+    "group": {"kind": "build", "isDefault": true}
+  }]
+}

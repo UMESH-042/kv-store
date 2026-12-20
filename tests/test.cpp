@@ -4,16 +4,26 @@
 #include <random>
 #include <thread>
 #include <iostream>
+#include <cstdlib>
+#ifdef _WIN32
+#include <process.h>
+#else
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 using namespace std;
 namespace fs = std::filesystem;
 void require(bool ok) { if (!ok) throw runtime_error("test failed"); }
 
-int main() {
-    char path[]="/tmp/kv-XXXXXX";
-    require(mkdtemp(path));
-    string dir=path, wal=dir+"/wal.log";
+int main(int argc,char** argv) {
+    if (argc==3 && string(argv[1])=="--child") {
+        KVStore db(argv[2]);
+        db.put("durable","yes");
+        std::_Exit(0);
+    }
+    auto path=fs::temp_directory_path()/("kv-test-"+to_string(random_device{}()));
+    require(fs::create_directory(path));
+    string dir=path.string(), wal=dir+"/wal.log";
     string binary("a\0b",3);
     {
         KVStore db(dir);
@@ -36,6 +46,10 @@ int main() {
     }
     // Simulate a crash between publishing the table and resetting the WAL.
     fs::copy_file(dir+"/backup",wal,fs::copy_options::overwrite_existing);
+#ifdef _WIN32
+    string quoted="\""+dir+"\"";
+    require(_spawnl(_P_WAIT,argv[0],"kv-tests","--child",quoted.c_str(),(char*)nullptr)==0);
+#else
     auto child=fork();
     require(child>=0);
     if (!child) {
@@ -45,6 +59,7 @@ int main() {
     }
     int status;
     require(waitpid(child,&status,0)==child && status==0);
+#endif
     auto valid=fs::file_size(wal);
     { KVStore db(dir); db.put("partial","lost"); }
     fs::resize_file(wal,fs::file_size(wal)-2);

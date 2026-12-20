@@ -2,23 +2,16 @@
 #include <filesystem>
 #include <stdexcept>
 #include <system_error>
-#include <fcntl.h>
-#include <sys/file.h>
-#include <unistd.h>
+#include "files.h"
 
 namespace {
 using std::string;
 constexpr unsigned max_field = 16 * 1024 * 1024;
 
-long checked(long result) {
-    if (result < 0) throw std::system_error(errno, std::generic_category());
-    return result;
-}
-
 void append(int fd, const string& bytes) {
     size_t pos = 0;
     while (pos < bytes.size()) {
-        auto n = checked(write(fd, bytes.data()+pos, bytes.size()-pos));
+        auto n = files::write(fd, bytes.data()+pos, bytes.size()-pos);
         if (!n) throw std::runtime_error("short write");
         pos += n;
     }
@@ -54,7 +47,7 @@ string read_at(int fd, int64_t pos, size_t size) {
     string out(size, 0);
     size_t used = 0;
     while (used < size) {
-        auto n = checked(pread(fd, out.data()+used, size-used, pos+used));
+        auto n = files::read(fd, out.data()+used, size-used, pos+used);
         if (!n) break;
         used += n;
     }
@@ -79,25 +72,17 @@ Record decode(int fd, int64_t pos) {
     return {body.substr(0,k),value,pos+16+int64_t(len)};
 }
 
-void sync_directory(const string& dir) {
-    int fd = checked(open(dir.c_str(),O_DIRECTORY|O_RDONLY));
-    int result = fsync(fd);
-    int saved = errno;
-    close(fd);
-    if (result<0) throw std::system_error(saved,std::generic_category());
-}
 }
 
 KVStore::KVStore(string directory, size_t flush_bytes)
     : dir(directory), limit(flush_bytes) {
     try {
         std::filesystem::create_directories(dir);
-        lock_fd = checked(open((dir+"/LOCK").c_str(),O_CREAT|O_RDWR,0600));
-        checked(flock(lock_fd,LOCK_EX|LOCK_NB));
-        table_fd = checked(open((dir+"/sorted.sst").c_str(),O_CREAT|O_RDONLY,0600));
-        log_fd = checked(open((dir+"/wal.log").c_str(),O_CREAT|O_RDWR|O_APPEND,0600));
-        sync_directory(dir);
-        auto end = checked(lseek(table_fd,0,SEEK_END));
+        lock_fd = files::acquire(dir+"/LOCK",files::Mode::lock);
+        table_fd = files::acquire(dir+"/sorted.sst",files::Mode::table);
+        log_fd = files::acquire(dir+"/wal.log",files::Mode::log);
+        files::sync_directory(dir);
+        auto end = files::end(table_fd);
         for (int64_t p=0; p<end;) {
             auto r = decode(table_fd,p);
             if (!r.value || (!index.empty() && index.rbegin()->first>=r.key))
@@ -105,15 +90,15 @@ KVStore::KVStore(string directory, size_t flush_bytes)
             index[r.key] = p;
             p = r.next;
         }
-        end = checked(lseek(log_fd,0,SEEK_END));
+        end = files::end(log_fd);
         for (int64_t p=0; p<end;) {
             try {
                 auto r = decode(log_fd,p);
                 pending[r.key] = r.value;
                 p = r.next;
             } catch (const std::underflow_error&) {
-                checked(ftruncate(log_fd,p));
-                checked(fsync(log_fd));
+                files::truncate(log_fd,p);
+                files::sync(log_fd);
                 break;
             }
         }
@@ -121,7 +106,7 @@ KVStore::KVStore(string directory, size_t flush_bytes)
 }
 
 void KVStore::release() {
-    for (int fd : {table_fd,log_fd,lock_fd}) if (fd>=0) close(fd);
+    for (int fd : {table_fd,log_fd,lock_fd}) if (fd>=0) files::release(fd);
 }
 KVStore::~KVStore() { release(); }
 void KVStore::check() {
@@ -135,10 +120,11 @@ void KVStore::update(const string& k,const Value& v) {
     std::lock_guard guard(mutex);
     check();
     try {
+        files::end(log_fd);
         append(log_fd,bytes);
-        checked(fsync(log_fd));
+        files::sync(log_fd);
         pending[k] = v;
-        if (size_t(checked(lseek(log_fd,0,SEEK_END)))>=limit) flush();
+        if (size_t(files::end(log_fd))>=limit) flush();
     } catch (...) { failed=true; throw; }
 }
 
@@ -177,7 +163,7 @@ void KVStore::compact() {
 
 void KVStore::flush() {
     string tmp=dir+"/sorted.tmp";
-    int fd=checked(open(tmp.c_str(),O_CREAT|O_TRUNC|O_RDWR,0600));
+    int fd=files::acquire(tmp,files::Mode::temporary);
     try {
         decltype(index) offsets;
         int64_t pos=0;
@@ -187,15 +173,15 @@ void KVStore::flush() {
             append(fd,bytes);
             pos+=bytes.size();
         }
-        checked(fsync(fd));
-        checked(rename(tmp.c_str(),(dir+"/sorted.sst").c_str()));
-        sync_directory(dir);
+        files::sync(fd);
+        files::replace(tmp,dir+"/sorted.sst");
+        files::sync_directory(dir);
         // Replaying the old WAL over the new table is idempotent.
-        checked(ftruncate(log_fd,0));
-        checked(fsync(log_fd));
+        files::truncate(log_fd,0);
+        files::sync(log_fd);
         index.swap(offsets);
         std::swap(table_fd,fd);
         pending.clear();
-        close(fd);
-    } catch (...) { close(fd); failed=true; throw; }
+        files::release(fd);
+    } catch (...) { files::release(fd); failed=true; throw; }
 }
