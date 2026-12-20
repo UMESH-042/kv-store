@@ -9,9 +9,11 @@ jobs:
       - uses: actions/checkout@v4
       - run: .\build.cmd
       - run: .\build\bench.exe build\ci-benchmark 128 512 64
+      - run: .\build\attendance.exe build\ci-attendance 50 3 500
   linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: make all test
       - run: ./build/bench build/ci-benchmark 128 512 64
+      - run: ./build/attendance build/ci-attendance 50 3 500

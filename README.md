@@ -11,6 +11,8 @@ An embedded C++17 key-value storage engine built around an LSM-tree design, for 
 
 In a recorded Windows workload of 10,000 point lookups, the LRU cache reduced engine block loads from 7,577 to 34 and measured throughput increased from 244,248 to 402,123 lookups/s. These observations are from one deterministic read trace after 2,000 inserts and 500 updates. See the benchmark report for latency, methodology and limitations.
 
+[Attendance benchmark and design exercise](docs/attendance.md) covers 1 million and 10 million synthetic records, session scans, duplicate check-ins, restart time and synchronous log costs. It includes native PowerShell instructions and raw Linux results.
+
 ## Windows 11 and VS Code
 
 Clone the repository or extract the ZIP to a fresh directory on D: and open the folder containing build.cmd in VS Code. Use a local NTFS directory and a simple ASCII path. Install the Microsoft C/C++ extension. The script detects MSVC Build Tools or a recent thread-enabled MinGW-w64 g++ on PATH. If neither is present, install the Desktop development with C++ workload including the Windows SDK in Visual Studio Build Tools.
