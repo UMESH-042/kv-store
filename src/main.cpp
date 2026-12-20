@@ -15,6 +15,15 @@ void print_stats(const ReadStats& s) {
               << " cache_bytes=" << s.cache_bytes << '\n';
 }
 
+void print_writes(const WriteStats& s) {
+    std::cout << "wal_bytes=" << s.wal_bytes
+              << " sstable_bytes=" << s.sstable_bytes
+              << " manifest_bytes=" << s.manifest_bytes
+              << " flushes=" << s.flushes
+              << " compactions=" << s.compactions
+              << " active_sstable_bytes=" << s.active_sstable_bytes << '\n';
+}
+
 int main(int argc, char** argv) try {
     std::string cmd = argc>=3 ? argv[2] : "";
     if (argc>=3) {
@@ -27,7 +36,10 @@ int main(int argc, char** argv) try {
             auto v=db.get(argv[3]);
             if (!v) return 1;
             std::cout << *v << '\n';
-        } else if (cmd=="stats" && argc==3) print_stats(db.stats());
+        } else if (cmd=="stats" && argc==3) {
+            print_stats(db.stats());
+            print_writes(db.write_stats());
+        }
         else if (cmd=="probe" && argc>=4) {
             for (int i=3;i<argc;++i) {
                 auto v=db.get(argv[i]);

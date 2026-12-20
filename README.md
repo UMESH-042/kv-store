@@ -43,7 +43,7 @@ The scan prints only user:1 and Umesh. Each command reopens the database. A miss
 2. **MemTable** — std::map owns the keys so temporary input buffers can disappear. A deletion stores a tombstone. Without it, a lookup could return an older value from disk.
 3. **Disk lookup** — get checks the map first. On a miss it searches runs from newest to oldest using a key-range check, Bloom filter and sparse block index. A cache miss reads one logical block. A tombstone stops the lookup. scan merges matching prefixes, giving newer entries priority.
 4. **Flush** — at 1 MiB of WAL bytes by default, or on demand with the flush command, write just the MemTable as a new sorted run (SSTable). Keep tombstones because older runs may still contain the deleted value. The manifest lists active runs from oldest to newest.
-5. **Compaction** — at eight existing runs, the next flush triggers a full merge. The compact command can also trigger a merge. It writes all live keys into one new run. Tombstones can be dropped because the merge covers every older version.
+5. **Compaction** — at eight existing runs, the next flush triggers a size-aware streaming merge of newer runs. The oldest large run can remain untouched. The compact command merges all runs. A full merge can drop tombstones; a partial merge must retain them.
 6. **Recovery** — opening loads the manifest, rebuilds each run index and Bloom filter and replays the WAL in order. If a crash leaves the old WAL after manifest publication, replaying its absolute puts and deletes is idempotent.
 
 The WAL and SSTables use little-endian 32-bit key length, value length (all ones means deletion), FNV-1a header checksum, key and value bytes, then a 32-bit FNV-1a payload checksum. Recovery truncates incomplete trailing log records and rejects checksum mismatches. Checksums cannot detect the removal of whole records or the loss of the manifest itself. Missing manifest-listed runs and a corrupt manifest are rejected. Keep backups.
@@ -74,7 +74,7 @@ The binary MANIFEST format is KV01, a little-endian uint32 count, that many uint
 1. Write the new run to a temporary file, sync it, close it and rename it into place. Sync the directory on Linux.
 2. Write and sync a new manifest to a temporary file. Close it and replace the previous manifest. Sync the directory on Linux.
 3. Reset and sync the WAL only after the manifest has been published.
-4. For full compaction, close the old run handles and attempt to remove their files.
+4. For compaction, close the replaced run handles and attempt to remove their files. Unmerged runs remain in the manifest.
 
 The manifest is authoritative. An unlisted run can be left behind if a process exits mid-publication or cleanup fails. Readers ignore it. A later publication may reuse an unlisted generation. Windows uses write-through file replacement, but lacks directory fsync in this implementation. The process-crash tests do not prove power-loss safety.
 
@@ -82,7 +82,7 @@ The manifest is authoritative. An unlisted run can be left behind if a process e
 
 - **Bloom filter:** each run gets approximately ten bits per physical record and seven probes. The filter includes tombstones. A negative result skips the run; a positive result still requires a key comparison. Filters are rebuilt at startup and checked against a deterministic sample in the tests.
 - **Sparse index:** only the first key and byte offset of each logical block are indexed. Records are grouped into blocks of approximately 4 KiB without changing the on-disk record format. An oversized record occupies a block by itself. A binary search locates the candidate block.
-- **LRU block cache:** point lookups share a cache of up to 1 MiB of block payload (configurable in the C++ API) and 4,096 entries. A hit moves the entry to the front of the list. Eviction removes the least recently used entry. Large blocks that exceed the budget bypass the cache. Scans and compaction bypass the cache, and full compaction clears it.
+- **LRU block cache:** point lookups share a cache of up to 1 MiB of block payload (configurable in the C++ API) and 4,096 entries. A hit moves the entry to the front of the list. Eviction removes the least recently used entry. Large blocks that exceed the budget bypass the cache. Scans and compaction bypass the cache, and any compaction clears it.
 - **Counters:** the probe command performs several point lookups in the same process, then reports their Bloom and cache activity.
 
 ```powershell
@@ -112,10 +112,42 @@ flowchart TD
     D -->|No runs left| J[Missing]
 ```
 
+## Streaming and size-aware compaction
+
+Each selected run contributes one cursor over its sorted records. The MemTable is the newest cursor. A min-heap of cursor IDs orders their current records by key, breaking ties in favor of the newest source. Emit the winning value and advance every source with that key. The output is written directly to a temporary SSTable. For R runs and N input records, the merge uses O(N log(R+1)) ordering work and retains one block and current record per disk run, plus the existing MemTable and one encoded output record.
+
+When the eight-run limit is reached, the engine selects at least the two newest runs, then extends the selection backward only while the next older run is no larger than the accumulated newer bytes (including the current WAL). Selecting a contiguous newest suffix allows the replacement run to have the newest generation ID and preserves the manifest's lookup order. Retain deletion tombstones whenever older runs remain. Explicit compact streams every run and can discard tombstones. This is a size-aware policy, not a full leveled compaction implementation. Compaction is synchronous under the database mutex.
+
+## Repeatable benchmark
+
+The optimized benchmark executable is built alongside the CLI and tests. It creates a new database directory, rejects an existing path, and leaves the database available to inspect afterward.
+
+Windows PowerShell:
+
+```powershell
+$db = "build\bench-" + (Get-Date -Format "yyyyMMddHHmmss")
+.\build\bench.exe $db 2000 10000 128 | Tee-Object -FilePath .\build\benchmark-results.txt
+```
+
+Linux:
+
+```bash
+./build/bench "build/bench-$(date +%s)" 2000 10000 128
+```
+
+Arguments are fresh directory, initial record count, point-read count and value size in bytes. It uses seed 42, a 64 KiB flush threshold and synchronous WAL writes. Read tests use the same trace (75% hot existing keys, 25% missing keys), once with no engine cache and once with a 1 MiB cache. Updates are flushed every 32 operations. Every point lookup and every final key is checked against its expected value.
+
+- Throughput is operations per second using phase wall time. Write-phase wall time includes explicit flushes.
+- p50, p95 and p99 are individual operation latency percentiles in microseconds. Explicit flushes are outside individual latency measurements; automatic compaction can occur within a put.
+- Engine write amplification for insert/update phases is (WAL record bytes + SSTable bytes + manifest bytes written) divided by user key/value payload bytes. Explicit compactions report their output bytes separately.
+- Block reads count successful engine block loads. They do not measure physical storage-device reads. The database is reopened for each read phase, and startup is excluded from timing. The operating system page cache can remain warm across both runs. CPU cost, filesystem and workload affect elapsed performance. Run several repetitions before claiming a throughput gain.
+
+CI executes a small correctness workload as a smoke test, not a performance threshold.
+
 ## Tests and limits
 
-Run make test or build.cmd to exercise abrupt process exit, a partial log write, stale log replay, corruption, exclusive open, binary keys, four concurrent writers and 1,000 seeded operations compared against an ordered map. Regression tests also cover multiple run publication, tombstones, orphaned runs, automatic compaction, legacy store migration, corrupt manifests, Bloom negatives, sparse-index boundaries, LRU eviction, cache bypass and large values. These simulate selected failure cases and do not establish power-loss safety.
+Run make test or build.cmd to exercise abrupt process exit, a partial log write, stale log replay, corruption, exclusive open, binary keys, four concurrent writers and 1,000 seeded operations compared against an ordered map. Regression tests also cover multiple run publication, tombstones, orphaned runs, automatic compaction, legacy store migration, corrupt manifests, Bloom negatives, sparse-index boundaries, LRU eviction, cache bypass, large values, streaming partial compaction, retained tombstones and stale WAL replay after a partial merge. These simulate selected failure cases and do not establish power-loss safety.
 
 One process owns a database directory. Threads share one KVStore instance and operations serialize under a mutex. Use a dedicated trusted directory. A failed write may have reached disk. Reopen after an I/O error.
 
-Sparse run indexes and Bloom filters stay in memory. Startup reads every run to reconstruct the index and filter, using a temporary hash vector per run. The file format does not yet persist these structures. Compaction materializes the live data in RAM and rewrites it while blocking reads and writes. This implementation is intended for small datasets and uses a run-count threshold with full merges. A useful next experiment is streaming, size-based compaction, measuring bytes written per user byte before and after the change.
+Sparse run indexes and Bloom filters stay in memory. Startup reads every run to reconstruct the index and filter, using a temporary hash vector per run. The file format does not yet persist these structures. Full scans materialize their results in memory. Streaming compaction retains a block and current record per selected run, but the subsequent metadata rebuild still uses a temporary hash vector. Reads and writes serialize during compaction. This implementation is intended for local small-to-medium datasets; it has no background workers, persistent indexes, or level-specific key-range layout.

@@ -8,8 +8,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: .\build.cmd
+      - run: .\build\bench.exe build\ci-benchmark 128 512 64
   linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: make all test
+      - run: ./build/bench build/ci-benchmark 128 512 64

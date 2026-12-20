@@ -11,6 +11,12 @@ struct ReadStats {
     uint64_t cache_hits=0, cache_misses=0, cache_evictions=0;
 };
 
+struct WriteStats {
+    uint64_t wal_bytes=0, payload_bytes=0, sstable_bytes=0, manifest_bytes=0;
+    uint64_t flushes=0, compactions=0, merged_runs=0;
+    uint64_t active_sstable_bytes=0;
+};
+
 class BlockCache;
 class KVStore {
 public:
@@ -23,6 +29,7 @@ public:
     void flush();
     void compact();
     ReadStats stats();
+    WriteStats write_stats();
     MemTable scan(const std::string& prefix = "");
 
 private:
@@ -34,6 +41,7 @@ private:
     struct Table;
     std::unique_ptr<BlockCache> cache;
     ReadStats reads;
+    WriteStats writes;
     std::vector<std::unique_ptr<Table>> tables; // oldest to newest
     std::mutex mutex;
     void check();
@@ -43,5 +51,6 @@ private:
     void flush_pending();
     std::unique_ptr<Table> open_table(uint32_t id);
     std::shared_ptr<const std::string> load_block(const Table&, size_t block, bool point_lookup);
-    void publish(const MemTable& rows, bool replace_all);
+    uint64_t stream_merge(int fd,size_t first);
+    void publish(size_t first);
 };

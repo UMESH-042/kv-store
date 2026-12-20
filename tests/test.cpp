@@ -179,6 +179,59 @@ void test_read_path(const fs::path& root) {
     }
 }
 
+void test_streaming_partial_compaction(const fs::path& root) {
+    auto path=root/"partial-merge";
+    auto dir=path.string();
+    const string large(64*1024,'L');
+    uintmax_t base_bytes=0;
+    {
+        KVStore db(dir);
+        db.put("base",large);
+        db.put("deleted","old");
+        db.put("updated","old");
+        db.flush();
+        base_bytes=fs::file_size(path/"sst-1.sst");
+        db.erase("deleted");
+        db.flush();
+        for (int i=0;i<6;++i) {
+            db.put("recent/"+to_string(i),"v");
+            db.flush();
+        }
+        require(count_runs(path)==8);
+        db.put("updated","new");
+    }
+    fs::copy_file(path/"wal.log",path/"wal-copy");
+    {
+        KVStore db(dir);
+        auto before=db.write_stats();
+        db.flush();
+        auto after=db.write_stats();
+        require(after.compactions==before.compactions+1);
+        require(after.merged_runs-before.merged_runs==7);
+        require(after.sstable_bytes-before.sstable_bytes<base_bytes);
+        require(fs::file_size(path/"sst-1.sst")==base_bytes);
+        require(count_runs(path)==2);
+        require(db.get("base")==large && !db.get("deleted"));
+        require(db.get("updated")=="new");
+        require(db.scan().size()==8);
+    }
+    // Simulate process exit after partial manifest publication, before WAL reset.
+    fs::copy_file(path/"wal-copy",path/"wal.log",fs::copy_options::overwrite_existing);
+    {
+        KVStore db(dir);
+        require(!db.get("deleted") && db.get("updated")=="new");
+        auto expected=db.scan();
+        db.compact();
+        require(count_runs(path)==1 && db.scan()==expected);
+        require(db.stats().records==expected.size());
+    }
+    {
+        KVStore db(dir);
+        require(db.get("base")==large && !db.get("deleted"));
+        require(db.get("updated")=="new");
+    }
+}
+
 int main(int argc,char** argv) try {
     if (argc==3 && string(argv[1])=="--child") {
         KVStore db(argv[2]);
@@ -257,6 +310,7 @@ int main(int argc,char** argv) try {
     require(rejected);
     test_multiple_runs(path);
     test_read_path(path);
+    test_streaming_partial_compaction(path);
     fs::remove_all(dir);
     cout<<"All checks passed\n";
 } catch (const std::exception& e) {

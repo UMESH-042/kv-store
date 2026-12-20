@@ -1,7 +1,10 @@
 CXXFLAGS ?= -std=c++17 -Wall -Wextra -Wpedantic -O2
 .PHONY: all test
-all: build/kv
+all: build/kv build/bench
 build/kv: src/main.cpp src/kv_store.cpp include/*.h src/*.h
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -Iinclude -pthread $(filter %.cpp,$^) -o $@
+build/bench: src/benchmark.cpp src/kv_store.cpp include/*.h src/*.h
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -Iinclude -pthread $(filter %.cpp,$^) -o $@
 build/tests: tests/test.cpp src/kv_store.cpp include/*.h src/*.h

@@ -7,6 +7,8 @@
 #include "block_cache.h"
 #include <algorithm>
 #include <string_view>
+#include <queue>
+#include <limits>
 
 namespace {
 using std::string;
@@ -99,6 +101,11 @@ constexpr size_t block_target=4096;
 
 constexpr size_t max_runs = 8;
 
+uint64_t saturating_add(uint64_t a,uint64_t b) {
+    return b>std::numeric_limits<uint64_t>::max()-a ?
+        std::numeric_limits<uint64_t>::max() : a+b;
+}
+
 string run_name(uint32_t id) {
     if (id==0) return "sorted.sst"; // Original single-table format.
     return "sst-"+std::to_string(id)+".sst";
@@ -173,6 +180,7 @@ struct KVStore::Table {
     std::vector<Block> blocks;
     string last_key;
     size_t records=0;
+    uint64_t file_bytes=0;
     BloomFilter bloom;
     explicit Table(uint32_t n):id(n) {}
     ~Table() { if (fd>=0) files::release(fd); }
@@ -188,6 +196,7 @@ std::unique_ptr<KVStore::Table> KVStore::open_table(uint32_t id) {
     auto table=std::make_unique<Table>(id);
     table->fd=files::acquire(dir+"/"+run_name(id),files::Mode::table);
     auto end=files::end(table->fd);
+    table->file_bytes=static_cast<uint64_t>(end);
     std::vector<uint64_t> hashes;
     for (int64_t p=0;p<end;) {
         auto r=decode(table->fd,p);
@@ -269,6 +278,8 @@ void KVStore::update(const string& k,const Value& v) {
         files::end(log_fd);
         append(log_fd,bytes);
         files::sync(log_fd);
+        writes.wal_bytes+=bytes.size();
+        writes.payload_bytes+=k.size()+(v ? v->size() : 0);
         pending[k] = v;
         if (size_t(files::end(log_fd))>=limit) flush_pending();
     } catch (...) { failed=true; throw; }
@@ -312,6 +323,14 @@ ReadStats KVStore::stats() {
     return result;
 }
 
+WriteStats KVStore::write_stats() {
+    std::lock_guard guard(mutex);
+    check();
+    auto result=writes;
+    for (const auto& table:tables) result.active_sstable_bytes+=table->file_bytes;
+    return result;
+}
+
 MemTable KVStore::merged(const string& prefix) {
     MemTable result;
     // Scans and full compaction bypass the point-lookup cache to avoid eviction.
@@ -352,7 +371,7 @@ void KVStore::compact() {
     std::lock_guard guard(mutex);
     check();
     if (tables.empty() && pending.empty()) return;
-    publish(merged(""),true);
+    publish(0);
 }
 
 void KVStore::flush() {
@@ -363,27 +382,101 @@ void KVStore::flush() {
 
 void KVStore::flush_pending() {
     if (pending.empty()) return;
-    if (tables.size()>=max_runs) {
-        publish(merged(""),true);
-    } else {
-        // Only the current MemTable is written. Preserve tombstones.
-        publish(pending,false);
+    size_t first=tables.size();
+    if (first>=max_runs) {
+        // Merge at least the two newest runs. Include an older run only when
+        // its size is no larger than the accumulated newer data. This keeps
+        // a large compacted base out of routine small-update compactions.
+        first-=2;
+        auto bytes=static_cast<uint64_t>(files::end(log_fd));
+        for (size_t i=first;i<tables.size();++i)
+            bytes=saturating_add(bytes,tables[i]->file_bytes);
+        while (first>0 && tables[first-1]->file_bytes<=bytes) {
+            --first;
+            bytes=saturating_add(bytes,tables[first]->file_bytes);
+        }
     }
+    publish(first);
 }
 
-void KVStore::publish(const MemTable& rows, bool replace_all) {
+uint64_t KVStore::stream_merge(int fd,size_t first) {
+    // Each source is sorted. At most one block and one current record per
+    // disk run are retained; the mutable MemTable is already in memory.
+    struct Cursor {
+        const Table* table=nullptr;
+        size_t block=0,pos=0;
+        std::shared_ptr<const string> bytes;
+        std::optional<Record> record;
+    };
+    std::vector<Cursor> sources(tables.size()-first+1);
+    for (size_t i=0;i+1<sources.size();++i)
+        sources[i].table=tables[first+i].get();
+    auto mem=pending.begin();
+    auto advance=[&](size_t i) {
+        auto& c=sources[i];
+        c.record.reset();
+        if (!c.table) {
+            if (mem==pending.end()) return;
+            c.record=Record{mem->first,mem->second,0};
+            ++mem;
+            return;
+        }
+        if (!c.bytes || c.pos==c.bytes->size()) {
+            c.bytes.reset();
+            if (c.block==c.table->blocks.size()) return;
+            c.bytes=load_block(*c.table,c.block++,false);
+            c.pos=0;
+        }
+        c.record=decode_block(*c.bytes,c.pos);
+        c.pos=static_cast<size_t>(c.record->next);
+    };
+    // Min-heap by key. For identical keys, the newest source wins.
+    auto later=[&](size_t a,size_t b) {
+        const auto& x=sources[a].record->key;
+        const auto& y=sources[b].record->key;
+        if (x!=y) return x>y;
+        return a<b;
+    };
+    std::priority_queue<size_t,std::vector<size_t>,decltype(later)> heap(later);
+    auto refill=[&](size_t i) {
+        advance(i);
+        if (sources[i].record) heap.push(i);
+    };
+    for (size_t i=0;i<sources.size();++i) refill(i);
+    uint64_t total=0;
+    while (!heap.empty()) {
+        size_t i=heap.top();
+        heap.pop();
+        auto winner=std::move(*sources[i].record);
+        refill(i);
+        while (!heap.empty() && sources[heap.top()].record->key==winner.key) {
+            i=heap.top();
+            heap.pop();
+            refill(i); // Skip older versions of the same key.
+        }
+        // Older unmerged runs may contain a deleted key.
+        if (winner.value || first>0) {
+            auto bytes=encode(winner.key,winner.value);
+            append(fd,bytes);
+            total+=bytes.size();
+        }
+    }
+    return total;
+}
+
+void KVStore::publish(size_t first) {
     try {
         if (!tables.empty() && tables.back()->id==UINT32_MAX)
             throw std::overflow_error("SSTable generation exhausted");
         uint32_t id=tables.empty() ? 1 : tables.back()->id+1;
+        uint64_t output_bytes=0;
         atomic_write(dir,run_name(id),[&](int fd){
-            for (const auto& [key,value]:rows) append(fd,encode(key,value));
+            output_bytes=stream_merge(fd,first);
         });
         auto next=open_table(id);
 
         std::vector<uint32_t> ids;
-        if (!replace_all)
-            for (const auto& table:tables) ids.push_back(table->id);
+        for (size_t i=0;i<first;++i) ids.push_back(tables[i]->id);
         ids.push_back(id);
 
         // Publication is the commit point. Unlisted runs are never read.
@@ -391,22 +484,26 @@ void KVStore::publish(const MemTable& rows, bool replace_all) {
         // A crash before this reset is safe: WAL replay is idempotent.
         files::truncate(log_fd,0);
         files::sync(log_fd);
-        if (replace_all) {
+        size_t merged_count=tables.size()-first;
+        if (merged_count) {
             cache->clear();
-            auto obsolete=std::move(tables);
-            tables.clear();
-            tables.push_back(std::move(next));
             // Close old handles before deleting obsolete files (Windows).
-            for (auto& table:obsolete) {
-                auto name=run_name(table->id);
-                table.reset();
+            for (size_t i=first;i<tables.size();++i) {
+                auto name=run_name(tables[i]->id);
+                tables[i].reset();
                 std::error_code ignored;
                 std::filesystem::remove(dir+"/"+name,ignored);
             }
-        } else {
-            tables.push_back(std::move(next));
+            tables.resize(first);
         }
+        tables.push_back(std::move(next));
         pending.clear();
+        writes.sstable_bytes+=output_bytes;
+        writes.manifest_bytes+=12+4*ids.size();
+        if (merged_count) {
+            ++writes.compactions;
+            writes.merged_runs+=merged_count;
+        } else ++writes.flushes;
     } catch (...) {
         failed=true;
         throw;
