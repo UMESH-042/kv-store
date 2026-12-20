@@ -9,10 +9,20 @@
 #include <string_view>
 #include <queue>
 #include <limits>
+#include <cstdlib>
 
 namespace {
 using std::string;
 constexpr unsigned max_field = 16 * 1024 * 1024;
+
+#ifdef KVSTORE_TEST_FAILPOINTS
+const char* crash_point=nullptr;
+void crash_after(const char* stage) {
+    if (crash_point && std::string_view(crash_point)==stage) std::_Exit(86);
+}
+#else
+void crash_after(const char*) {}
+#endif
 
 void append(int fd, const string& bytes) {
     size_t pos = 0;
@@ -172,6 +182,10 @@ void write_manifest(const string& dir,const std::vector<uint32_t>& ids) {
     atomic_write(dir,"MANIFEST",[&](int fd){ append(fd,bytes); });
 }
 }
+
+#ifdef KVSTORE_TEST_FAILPOINTS
+void kv_test_crash_at(const char* stage) { crash_point=stage; }
+#endif
 
 struct KVStore::Table {
     struct Block { string first; int64_t offset; size_t bytes; };
@@ -473,6 +487,7 @@ void KVStore::publish(size_t first) {
         atomic_write(dir,run_name(id),[&](int fd){
             output_bytes=stream_merge(fd,first);
         });
+        crash_after("run_published");
         auto next=open_table(id);
 
         std::vector<uint32_t> ids;
@@ -481,9 +496,11 @@ void KVStore::publish(size_t first) {
 
         // Publication is the commit point. Unlisted runs are never read.
         write_manifest(dir,ids);
+        crash_after("manifest_published");
         // A crash before this reset is safe: WAL replay is idempotent.
         files::truncate(log_fd,0);
         files::sync(log_fd);
+        crash_after("wal_reset");
         size_t merged_count=tables.size()-first;
         if (merged_count) {
             cache->clear();

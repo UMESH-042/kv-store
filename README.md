@@ -1,6 +1,15 @@
 # kv-store
 
-A small embedded C++17 key-value database for native Windows and Linux. It uses a small LSM-tree design with one mutable ordered map and multiple immutable sorted runs. No external database library is required.
+An embedded C++17 key-value storage engine built around an LSM-tree design, for native Windows and Linux. It uses one mutable ordered map and multiple immutable sorted runs. The engine has no external database dependencies.
+
+- Synchronous write-ahead log, checksummed binary records, manifest-based process-crash recovery and tombstones.
+- Immutable SSTables, sparse block indexes, Bloom filters and a bounded LRU block cache.
+- Streaming k-way compaction with a size-aware selection policy.
+- Automated regression tests on Windows and Linux, with reproducible latency, throughput and write-amplification benchmarks.
+
+[Architecture and design trade-offs](docs/architecture.md) · [Measured benchmark results](docs/benchmark-results.md) · [CI workflow](.github/workflows/test.yml)
+
+In a recorded Windows workload of 10,000 point lookups, the LRU cache reduced engine block loads from 7,577 to 34 and measured throughput increased from 244,248 to 402,123 lookups/s. These observations are from one deterministic read trace after 2,000 inserts and 500 updates. See the benchmark report for latency, methodology and limitations.
 
 ## Windows 11 and VS Code
 
@@ -116,7 +125,7 @@ flowchart TD
 
 Each selected run contributes one cursor over its sorted records. The MemTable is the newest cursor. A min-heap of cursor IDs orders their current records by key, breaking ties in favor of the newest source. Emit the winning value and advance every source with that key. The output is written directly to a temporary SSTable. For R runs and N input records, the merge uses O(N log(R+1)) ordering work and retains one block and current record per disk run, plus the existing MemTable and one encoded output record.
 
-When the eight-run limit is reached, the engine selects at least the two newest runs, then extends the selection backward only while the next older run is no larger than the accumulated newer bytes (including the current WAL). Selecting a contiguous newest suffix allows the replacement run to have the newest generation ID and preserves the manifest's lookup order. Retain deletion tombstones whenever older runs remain. Explicit compact streams every run and can discard tombstones. This is a size-aware policy, not a full leveled compaction implementation. Compaction is synchronous under the database mutex.
+When the eight-run limit is reached, the engine selects at least the two newest runs, then extends the selection backward only while the next older run is no larger than the accumulated newer bytes (including the current WAL). Selecting a contiguous newest suffix allows the replacement run to have the newest generation ID and preserves the manifest's lookup order. Retain deletion tombstones whenever older runs remain. Explicit compact streams every run and can discard tombstones. This size-aware policy uses run age and size, with no level-specific key ranges. Compaction is synchronous under the database mutex.
 
 ## Repeatable benchmark
 
@@ -146,7 +155,7 @@ CI executes a small correctness workload as a smoke test, not a performance thre
 
 ## Tests and limits
 
-Run make test or build.cmd to exercise abrupt process exit, a partial log write, stale log replay, corruption, exclusive open, binary keys, four concurrent writers and 1,000 seeded operations compared against an ordered map. Regression tests also cover multiple run publication, tombstones, orphaned runs, automatic compaction, legacy store migration, corrupt manifests, Bloom negatives, sparse-index boundaries, LRU eviction, cache bypass, large values, streaming partial compaction, retained tombstones and stale WAL replay after a partial merge. These simulate selected failure cases and do not establish power-loss safety.
+Run make test or build.cmd to exercise abrupt process exit, a partial log write, stale log replay, corruption, exclusive open, binary keys, four concurrent writers and 1,000 seeded operations compared against an ordered map. Regression tests also cover multiple run publication, tombstones, orphaned runs, automatic compaction, legacy store migration, corrupt manifests, Bloom negatives, sparse-index boundaries, LRU eviction, cache bypass, large values, streaming partial compaction, retained tombstones and stale WAL replay after a partial merge. The test binary also injects abrupt process exits after run publication, manifest publication, and WAL reset. The normal builds omit the test crash controls. These tests establish recovery at selected process-crash boundaries; power-loss behavior has not been established.
 
 One process owns a database directory. Threads share one KVStore instance and operations serialize under a mutex. Use a dedicated trusted directory. A failed write may have reached disk. Reopen after an I/O error.
 

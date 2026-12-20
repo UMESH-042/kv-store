@@ -6,6 +6,7 @@
 #include <thread>
 #include <iostream>
 #include <cstdlib>
+#include <exception>
 #ifdef _WIN32
 #include <process.h>
 #else
@@ -232,7 +233,67 @@ void test_streaming_partial_compaction(const fs::path& root) {
     }
 }
 
+#ifdef KVSTORE_TEST_FAILPOINTS
+void kv_test_crash_at(const char* stage);
+
+void test_publication_crashes(const fs::path& root,const string& program) {
+    for (const string stage:{"run_published","manifest_published","wal_reset"}) {
+        auto path=root/stage;
+        auto dir=path.string();
+        MemTable expected;
+        {
+            KVStore db(dir);
+            db.put("stable","keep");
+            db.put("deleted","old");
+            db.flush();
+            db.put("updated","old");
+            db.flush();
+            db.erase("deleted");
+            db.put("updated","new");
+            db.put("fresh","");
+            expected=db.scan();
+        }
+#ifdef _WIN32
+        string quoted="\""+dir+"\"";
+        require(_spawnl(_P_WAIT,program.c_str(),"kv-tests","--publication-crash",
+                        quoted.c_str(),stage.c_str(),(char*)nullptr)==86);
+#else
+        auto child=fork();
+        require(child>=0);
+        if (!child) {
+            execl(program.c_str(),"kv-tests","--publication-crash",
+                  dir.c_str(),stage.c_str(),(char*)nullptr);
+            _exit(127);
+        }
+        int status;
+        require(waitpid(child,&status,0)==child && WIFEXITED(status) && WEXITSTATUS(status)==86);
+#endif
+        require((fs::file_size(path/"wal.log")==0)==(stage=="wal_reset"));
+        {
+            KVStore db(dir);
+            require(db.stats().runs==(stage=="run_published" ? 2 : 1));
+            require(db.scan()==expected);
+            require(!db.get("deleted") && db.get("updated")=="new" && db.get("fresh")=="");
+            db.compact();
+        }
+        {
+            KVStore db(dir);
+            require(db.scan()==expected && db.stats().runs==1);
+        }
+        cout<<"Recovery after abrupt exit at "<<stage<<" passed\n";
+    }
+}
+#endif
+
 int main(int argc,char** argv) try {
+#ifdef KVSTORE_TEST_FAILPOINTS
+    if (argc==4 && string(argv[1])=="--publication-crash") {
+        KVStore db(argv[2]);
+        kv_test_crash_at(argv[3]);
+        db.compact();
+        return 87; // The parent expects exit code 86 from the failpoint.
+    }
+#endif
     if (argc==3 && string(argv[1])=="--child") {
         KVStore db(argv[2]);
         db.put("durable","yes");
@@ -293,10 +354,14 @@ int main(int argc,char** argv) try {
             require(db.scan()==ref);
         }
         vector<thread> threads;
+        vector<exception_ptr> errors(4);
         for (int i=0;i<4;i++) threads.emplace_back([&,i] {
-            for (int j=0;j<40;j++) db.put("thread/"+to_string(i*40+j),"v");
+            try {
+                for (int j=0;j<40;j++) db.put("thread/"+to_string(i*40+j),"v");
+            } catch (...) { errors[i]=current_exception(); }
         });
         for (auto& t:threads) t.join();
+        for (const auto& error:errors) if (error) rethrow_exception(error);
         db.compact();
         db.put("damage","x");
     }
@@ -311,6 +376,9 @@ int main(int argc,char** argv) try {
     test_multiple_runs(path);
     test_read_path(path);
     test_streaming_partial_compaction(path);
+#ifdef KVSTORE_TEST_FAILPOINTS
+    test_publication_crashes(path,fs::absolute(argv[0]).string());
+#endif
     fs::remove_all(dir);
     cout<<"All checks passed\n";
 } catch (const std::exception& e) {

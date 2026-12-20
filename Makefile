@@ -9,6 +9,6 @@ build/bench: src/benchmark.cpp src/kv_store.cpp include/*.h src/*.h
 	$(CXX) $(CXXFLAGS) -Iinclude -pthread $(filter %.cpp,$^) -o $@
 build/tests: tests/test.cpp src/kv_store.cpp include/*.h src/*.h
 	mkdir -p build
-	$(CXX) $(CXXFLAGS) -Iinclude -pthread $(filter %.cpp,$^) -o $@
+	$(CXX) $(CXXFLAGS) -DKVSTORE_TEST_FAILPOINTS -Iinclude -pthread $(filter %.cpp,$^) -o $@
 test: build/tests
 	./build/tests
