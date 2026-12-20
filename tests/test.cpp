@@ -1,4 +1,5 @@
 #include "kv_store.h"
+#include "bloom_filter.h"
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -95,6 +96,89 @@ void test_multiple_runs(const fs::path& root) {
     require(rejected);
 }
 
+void test_read_path(const fs::path& root) {
+    BloomFilter filter(1000);
+    for (int i=0;i<1000;++i) filter.add("present/"+to_string(i));
+    for (int i=0;i<1000;++i) require(filter.might_contain("present/"+to_string(i)));
+    size_t false_positives=0;
+    for (int i=0;i<1000;++i)
+        if (filter.might_contain("absent/"+to_string(i))) ++false_positives;
+    require(false_positives<50); // Deterministic sample, not a universal bound.
+    require(filter.bytes()<=1280);
+
+    auto dir=(root/"read-path").string();
+    auto key=[](int i){ return "key/"+to_string(1000+i); };
+    string value(128,'v');
+    {
+        KVStore db(dir,1024*1024,4096);
+        for (int i=0;i<400;i+=2) db.put(key(i),value);
+        db.flush();
+        auto initial=db.stats();
+        require(initial.runs==1 && initial.records==200);
+        require(initial.index_entries>1 && initial.index_entries<initial.records);
+        require(initial.cache_bytes==0 && initial.block_reads==0);
+
+        // The first two keys share a block. Reusing it avoids a block read.
+        require(db.get(key(0))==value);
+        require(db.get(key(2))==value);
+        auto hot=db.stats();
+        require(hot.block_reads==1 && hot.cache_hits==1 && hot.cache_misses==1);
+        require(hot.cache_bytes>0 && hot.cache_bytes<=4096);
+        require(db.get(key(398))==value);
+        require(db.get(key(0))==value);
+        auto evicted=db.stats();
+        require(evicted.block_reads==3 && evicted.cache_evictions>=2);
+
+        for (int i=1;i<399;i+=2) require(!db.get(key(i)));
+        auto misses=db.stats();
+        require(misses.bloom_negatives>=180);
+        require(misses.bloom_checks==203);
+        require(misses.block_reads-evicted.block_reads<20);
+
+        auto before_scan=db.stats();
+        require(db.scan("key/11").size()==50);
+        require(db.scan("key/9").empty());
+        auto after_scan=db.stats();
+        require(before_scan.cache_bytes==after_scan.cache_bytes &&
+                before_scan.block_reads==after_scan.block_reads);
+        // Large records occupy one block but exceed the cache budget.
+        db.put("large",string(9000,'x'));
+        db.erase(key(0));
+        db.flush();
+        require(!db.get(key(0))); // Bloom filters include tombstones.
+        auto before_large=db.stats();
+        require(db.get("large")==string(9000,'x'));
+        require(db.get("large")==string(9000,'x'));
+        auto after_large=db.stats();
+        require(after_large.block_reads==before_large.block_reads+2);
+        require(after_large.cache_bytes<=4096);
+        db.compact();
+        require(db.stats().cache_bytes==0 && db.stats().records==200);
+        require(!db.get(key(0)) && db.get(key(2))==value);
+    }
+    {
+        KVStore db(dir,1024*1024,8192);
+        // Two blocks fit. Touching A before loading C evicts B, not A.
+        require(db.get(key(2))==value);
+        require(db.get(key(100))==value);
+        require(db.get(key(2))==value);
+        require(db.get(key(200))==value);
+        require(db.get(key(2))==value);
+        require(db.get(key(100))==value);
+        auto stats=db.stats();
+        require(stats.block_reads==4 && stats.cache_hits==2);
+        require(stats.cache_evictions==2 && stats.cache_bytes<=8192);
+        for (int i=2;i<400;i+=2) require(db.get(key(i))==value);
+    }
+    {
+        KVStore db(dir,1024*1024,0);
+        require(db.get(key(2))==value && db.get(key(2))==value);
+        auto stats=db.stats();
+        require(stats.block_reads==2 && stats.cache_hits==0 && stats.cache_bytes==0);
+        require(!db.get(key(0)) && db.get("large")==string(9000,'x'));
+    }
+}
+
 int main(int argc,char** argv) try {
     if (argc==3 && string(argv[1])=="--child") {
         KVStore db(argv[2]);
@@ -172,6 +256,7 @@ int main(int argc,char** argv) try {
     try { KVStore db(dir); } catch (const runtime_error&) { rejected=true; }
     require(rejected);
     test_multiple_runs(path);
+    test_read_path(path);
     fs::remove_all(dir);
     cout<<"All checks passed\n";
 } catch (const std::exception& e) {

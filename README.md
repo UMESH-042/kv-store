@@ -41,10 +41,10 @@ The scan prints only user:1 and Umesh. Each command reopens the database. A miss
 
 1. **Write-ahead log** — update appends a record and calls fsync before changing the MemTable. A completed write can be replayed after an abrupt exit. An interrupted operation can also appear after recovery.
 2. **MemTable** — std::map owns the keys so temporary input buffers can disappear. A deletion stores a tombstone. Without it, a lookup could return an older value from disk.
-3. **Disk lookup** — get checks the map first. On a miss it searches runs from newest to oldest using each run’s key-to-offset index and a positioned read. A tombstone stops the lookup. scan merges matching prefixes, giving newer entries priority.
+3. **Disk lookup** — get checks the map first. On a miss it searches runs from newest to oldest using a key-range check, Bloom filter and sparse block index. A cache miss reads one logical block. A tombstone stops the lookup. scan merges matching prefixes, giving newer entries priority.
 4. **Flush** — at 1 MiB of WAL bytes by default, or on demand with the flush command, write just the MemTable as a new sorted run (SSTable). Keep tombstones because older runs may still contain the deleted value. The manifest lists active runs from oldest to newest.
 5. **Compaction** — at eight existing runs, the next flush triggers a full merge. The compact command can also trigger a merge. It writes all live keys into one new run. Tombstones can be dropped because the merge covers every older version.
-6. **Recovery** — opening loads the manifest, rebuilds each run index and replays the WAL in order. If a crash leaves the old WAL after manifest publication, replaying its absolute puts and deletes is idempotent.
+6. **Recovery** — opening loads the manifest, rebuilds each run index and Bloom filter and replays the WAL in order. If a crash leaves the old WAL after manifest publication, replaying its absolute puts and deletes is idempotent.
 
 The WAL and SSTables use little-endian 32-bit key length, value length (all ones means deletion), FNV-1a header checksum, key and value bytes, then a 32-bit FNV-1a payload checksum. Recovery truncates incomplete trailing log records and rejects checksum mismatches. Checksums cannot detect the removal of whole records or the loss of the manifest itself. Missing manifest-listed runs and a corrupt manifest are rejected. Keep backups.
 
@@ -78,10 +78,44 @@ The binary MANIFEST format is KV01, a little-endian uint32 count, that many uint
 
 The manifest is authoritative. An unlisted run can be left behind if a process exits mid-publication or cleanup fails. Readers ignore it. A later publication may reuse an unlisted generation. Windows uses write-through file replacement, but lacks directory fsync in this implementation. The process-crash tests do not prove power-loss safety.
 
+## Read-path optimizations
+
+- **Bloom filter:** each run gets approximately ten bits per physical record and seven probes. The filter includes tombstones. A negative result skips the run; a positive result still requires a key comparison. Filters are rebuilt at startup and checked against a deterministic sample in the tests.
+- **Sparse index:** only the first key and byte offset of each logical block are indexed. Records are grouped into blocks of approximately 4 KiB without changing the on-disk record format. An oversized record occupies a block by itself. A binary search locates the candidate block.
+- **LRU block cache:** point lookups share a cache of up to 1 MiB of block payload (configurable in the C++ API) and 4,096 entries. A hit moves the entry to the front of the list. Eviction removes the least recently used entry. Large blocks that exceed the budget bypass the cache. Scans and compaction bypass the cache, and full compaction clears it.
+- **Counters:** the probe command performs several point lookups in the same process, then reports their Bloom and cache activity.
+
+```powershell
+$db = "build\read-demo"
+.\build\kv.exe $db put alpha one
+.\build\kv.exe $db put omega two
+.\build\kv.exe $db flush
+.\build\kv.exe $db probe alpha alpha omega middle
+```
+
+The first two keys share a block. Repeated reads should show a cache hit. The missing key middle is checked by the Bloom filter because it falls within the run's key range. A false positive is allowed, but a false negative would be a correctness bug. The block read count measures successful block reads by the point lookup path, not physical device I/O. Metadata reconstruction, scans, WAL replay and the operating system cache are outside these counters.
+
+```mermaid
+flowchart TD
+    A[Point lookup] --> B{MemTable entry?}
+    B -->|Yes| C[Return value or tombstone]
+    B -->|No| D[Next newest SSTable]
+    D --> E{Key range and Bloom match?}
+    E -->|No| D
+    E -->|Maybe| F[Binary search sparse index]
+    F --> G{Block cached?}
+    G -->|No| H[Read and cache block]
+    G -->|Yes| I[Search block records]
+    H --> I
+    I -->|Found| C
+    I -->|Absent| D
+    D -->|No runs left| J[Missing]
+```
+
 ## Tests and limits
 
-Run make test or build.cmd to exercise abrupt process exit, a partial log write, stale log replay, corruption, exclusive open, binary keys, four concurrent writers and 1,000 seeded operations compared against an ordered map. Regression tests also cover multiple run publication, tombstones, orphaned runs, automatic compaction, legacy store migration and corrupt manifests. These simulate selected failure cases and do not establish power-loss safety.
+Run make test or build.cmd to exercise abrupt process exit, a partial log write, stale log replay, corruption, exclusive open, binary keys, four concurrent writers and 1,000 seeded operations compared against an ordered map. Regression tests also cover multiple run publication, tombstones, orphaned runs, automatic compaction, legacy store migration, corrupt manifests, Bloom negatives, sparse-index boundaries, LRU eviction, cache bypass and large values. These simulate selected failure cases and do not establish power-loss safety.
 
 One process owns a database directory. Threads share one KVStore instance and operations serialize under a mutex. Use a dedicated trusted directory. A failed write may have reached disk. Reopen after an I/O error.
 
-All run indexes stay in memory. Compaction materializes the live data in RAM and rewrites it while blocking reads and writes. Startup reads each run to build its index. This implementation is intended for small datasets and uses a run-count threshold with full merges. A useful next experiment is streaming, size-based compaction, measuring bytes written per user byte before and after the change.
+Sparse run indexes and Bloom filters stay in memory. Startup reads every run to reconstruct the index and filter, using a temporary hash vector per run. The file format does not yet persist these structures. Compaction materializes the live data in RAM and rewrites it while blocking reads and writes. This implementation is intended for small datasets and uses a run-count threshold with full merges. A useful next experiment is streaming, size-based compaction, measuring bytes written per user byte before and after the change.

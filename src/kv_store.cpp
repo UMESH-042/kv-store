@@ -3,6 +3,10 @@
 #include <stdexcept>
 #include <system_error>
 #include "files.h"
+#include "bloom_filter.h"
+#include "block_cache.h"
+#include <algorithm>
+#include <string_view>
 
 namespace {
 using std::string;
@@ -23,13 +27,13 @@ string pack(uint32_t n) {
     return out;
 }
 
-uint32_t unpack(const string& s, size_t offset) {
+uint32_t unpack(std::string_view s, size_t offset) {
     uint32_t n = 0;
     for (int i=3; i>=0; --i) n = (n << 8) | uint8_t(s[offset+i]);
     return n;
 }
 
-uint32_t checksum(const string& s) {
+uint32_t checksum(std::string_view s) {
     uint32_t h = 2166136261u;
     for (unsigned char c : s) h = (h ^ c) * 16777619u;
     return h;
@@ -57,21 +61,41 @@ string read_at(int fd, int64_t pos, size_t size) {
 }
 
 struct Record { string key; Value value; int64_t next; };
-Record decode(int fd, int64_t pos) {
-    auto h = read_at(fd,pos,12);
+struct Header {
+    uint32_t key_len, value_len;
+    size_t body_len() const {
+        return size_t(key_len)+(value_len==UINT32_MAX ? 0 : value_len);
+    }
+};
+Header parse_header(std::string_view h) {
     if (h.size()!=12) throw std::underflow_error("incomplete header");
-    auto k = unpack(h,0), v = unpack(h,4);
+    auto k=unpack(h,0), v=unpack(h,4);
     if (checksum(h.substr(0,8))!=unpack(h,8) || k>max_field ||
         (v!=UINT32_MAX && v>max_field)) throw std::runtime_error("bad header");
-    size_t len = k + (v==UINT32_MAX ? 0 : v);
-    auto body = read_at(fd,pos+12,len+4);
+    return {k,v};
+}
+
+Record parse_body(const Header& h,std::string_view body,int64_t pos) {
+    size_t len=h.body_len();
     if (body.size()!=len+4) throw std::underflow_error("incomplete body");
     if (checksum(body.substr(0,len))!=unpack(body,len))
         throw std::runtime_error("bad record checksum");
     Value value;
-    if (v!=UINT32_MAX) value = body.substr(k,v);
-    return {body.substr(0,k),value,pos+16+int64_t(len)};
+    if (h.value_len!=UINT32_MAX) value=string(body.substr(h.key_len,h.value_len));
+    return {string(body.substr(0,h.key_len)),std::move(value),pos+16+int64_t(len)};
 }
+
+Record decode(int fd,int64_t pos) {
+    auto h=parse_header(read_at(fd,pos,12));
+    return parse_body(h,read_at(fd,pos+12,h.body_len()+4),pos);
+}
+
+Record decode_block(std::string_view bytes,size_t pos) {
+    auto h=parse_header(bytes.substr(pos,12));
+    return parse_body(h,bytes.substr(pos+12,h.body_len()+4),int64_t(pos));
+}
+
+constexpr size_t block_target=4096;
 
 constexpr size_t max_runs = 8;
 
@@ -143,29 +167,68 @@ void write_manifest(const string& dir,const std::vector<uint32_t>& ids) {
 }
 
 struct KVStore::Table {
+    struct Block { string first; int64_t offset; size_t bytes; };
     uint32_t id;
     int fd=-1;
-    std::map<string,int64_t> index;
+    std::vector<Block> blocks;
+    string last_key;
+    size_t records=0;
+    BloomFilter bloom;
     explicit Table(uint32_t n):id(n) {}
     ~Table() { if (fd>=0) files::release(fd); }
+
+    size_t block_for(const string& key) const {
+        auto it=std::upper_bound(blocks.begin(),blocks.end(),key,
+            [](const string& k,const Block& b){ return k<b.first; });
+        return it==blocks.begin() ? 0 : size_t(it-blocks.begin()-1);
+    }
 };
 
 std::unique_ptr<KVStore::Table> KVStore::open_table(uint32_t id) {
     auto table=std::make_unique<Table>(id);
     table->fd=files::acquire(dir+"/"+run_name(id),files::Mode::table);
     auto end=files::end(table->fd);
+    std::vector<uint64_t> hashes;
     for (int64_t p=0;p<end;) {
         auto r=decode(table->fd,p);
-        if (!table->index.empty() && table->index.rbegin()->first>=r.key)
+        if (!hashes.empty() && table->last_key>=r.key)
             throw std::runtime_error("invalid sorted table order");
-        table->index.emplace(std::move(r.key),p);
+        size_t length=static_cast<size_t>(r.next-p);
+        // A record larger than 4 KiB occupies its own block.
+        if (table->blocks.empty() || table->blocks.back().bytes+length>block_target)
+            table->blocks.push_back({r.key,p,length});
+        else table->blocks.back().bytes+=length;
+        hashes.push_back(BloomFilter::hash(r.key));
+        table->last_key=std::move(r.key);
         p=r.next;
     }
+    table->records=hashes.size();
+    table->bloom=BloomFilter(hashes.size());
+    for (auto h:hashes) table->bloom.add_hash(h);
     return table;
 }
 
-KVStore::KVStore(string directory, size_t flush_bytes)
-    : dir(directory), limit(flush_bytes) {
+std::shared_ptr<const string> KVStore::load_block(const Table& table,size_t i,bool point_lookup) {
+    const auto& block=table.blocks.at(i);
+    BlockCache::Key key{table.id,block.offset};
+    if (point_lookup) {
+        if (auto hit=cache->get(key)) {
+            ++reads.cache_hits;
+            return hit;
+        }
+        ++reads.cache_misses;
+    }
+    auto bytes=std::make_shared<const string>(read_at(table.fd,block.offset,block.bytes));
+    if (bytes->size()!=block.bytes) throw std::underflow_error("incomplete SSTable block");
+    if (point_lookup) {
+        ++reads.block_reads;
+        cache->insert(key,bytes);
+    }
+    return bytes;
+}
+
+KVStore::KVStore(string directory, size_t flush_bytes,size_t cache_bytes)
+    : dir(directory), limit(flush_bytes),cache(std::make_unique<BlockCache>(cache_bytes)) {
     try {
         std::filesystem::create_directories(dir);
         lock_fd = files::acquire(dir+"/LOCK",files::Mode::lock);
@@ -216,21 +279,59 @@ Value KVStore::get(const string& k) {
     check();
     if (auto it=pending.find(k); it!=pending.end()) return it->second;
     for (auto table=tables.rbegin();table!=tables.rend();++table) {
-        auto it=(*table)->index.find(k);
-        if (it!=(*table)->index.end())
-            return decode((*table)->fd,it->second).value;
+        const auto& t=**table;
+        if (t.blocks.empty() || k<t.blocks.front().first || k>t.last_key) continue;
+        ++reads.bloom_checks;
+        if (!t.bloom.might_contain(k)) {
+            ++reads.bloom_negatives;
+            continue;
+        }
+        auto bytes=load_block(t,t.block_for(k),true);
+        for (size_t pos=0;pos<bytes->size();) {
+            auto r=decode_block(*bytes,pos);
+            if (r.key==k) return r.value; // Includes tombstones.
+            if (r.key>k) break;
+            pos=static_cast<size_t>(r.next);
+        }
     }
     return {};
 }
 
+ReadStats KVStore::stats() {
+    std::lock_guard guard(mutex);
+    check();
+    auto result=reads;
+    result.runs=tables.size();
+    for (const auto& t:tables) {
+        result.records+=t->records;
+        result.index_entries+=t->blocks.size();
+        result.bloom_bytes+=t->bloom.bytes();
+    }
+    result.cache_bytes=cache->bytes();
+    result.cache_evictions=cache->evictions();
+    return result;
+}
+
 MemTable KVStore::merged(const string& prefix) {
     MemTable result;
-    // Newer entries override older entries, including deletion tombstones.
+    // Scans and full compaction bypass the point-lookup cache to avoid eviction.
     for (const auto& table:tables) {
-        for (auto it=table->index.lower_bound(prefix);it!=table->index.end() &&
-             it->first.compare(0,prefix.size(),prefix)==0;++it)
-            result[it->first]=decode(table->fd,it->second).value;
+        bool done=false;
+        for (size_t i=table->block_for(prefix);i<table->blocks.size() && !done;++i) {
+            auto bytes=load_block(*table,i,false);
+            for (size_t pos=0;pos<bytes->size();) {
+                auto r=decode_block(*bytes,pos);
+                pos=static_cast<size_t>(r.next);
+                if (r.key<prefix) continue;
+                if (r.key.compare(0,prefix.size(),prefix)!=0) {
+                    done=true;
+                    break;
+                }
+                result[std::move(r.key)]=std::move(r.value);
+            }
+        }
     }
+
     for (auto it=pending.lower_bound(prefix);it!=pending.end() &&
          it->first.compare(0,prefix.size(),prefix)==0;++it)
         result[it->first]=it->second;
@@ -291,6 +392,7 @@ void KVStore::publish(const MemTable& rows, bool replace_all) {
         files::truncate(log_fd,0);
         files::sync(log_fd);
         if (replace_all) {
+            cache->clear();
             auto obsolete=std::move(tables);
             tables.clear();
             tables.push_back(std::move(next));
