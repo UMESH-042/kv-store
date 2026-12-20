@@ -1,28 +1,8 @@
 #pragma once
-#include<bits/stdc++.h>
-#include <cstddef>
-#include "slice.h"
+#include <map>
+#include <optional>
+#include <string>
 
-using namespace std;
-
-enum class EntryType{
-    PUT,DEL
-};
-
-struct Entry{
-    EntryType type;
-    vector<uint8_t> value;
-};
-
-class MemTable{
-    public:
-    MemTable(){
-
-    }
-
-    private:
-    map<Slice,Entry,SliceComparator> table_;
-    size_t approx_size_;
-    
-};
-
+// A missing value is a tombstone. An empty string is a live value.
+using Value = std::optional<std::string>;
+using MemTable = std::map<std::string, Value>;
