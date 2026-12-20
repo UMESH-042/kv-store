@@ -26,7 +26,7 @@ inline int64_t checked(int64_t result) {
     throw std::system_error(static_cast<int>(GetLastError()),std::system_category());
 }
 inline int acquire(const std::string& path, Mode mode) {
-    // Both table handles must permit replacement while readers hold the old file.
+    // Compaction closes both table handles before replacing the destination.
     DWORD share = mode==Mode::lock ? 0 : FILE_SHARE_READ | FILE_SHARE_DELETE;
     HANDLE h = CreateFileA(path.c_str(),GENERIC_READ|GENERIC_WRITE,share,nullptr,
         mode==Mode::temporary ? CREATE_ALWAYS : OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);

@@ -38,7 +38,8 @@ uint32_t checksum(const string& s) {
 string encode(const string& key, const Value& v) {
     if (key.size()>max_field || (v && v->size()>max_field))
         throw std::length_error("field exceeds 16 MiB");
-    string header = pack(key.size()) + pack(v ? v->size() : UINT32_MAX);
+    string header = pack(static_cast<uint32_t>(key.size())) +
+        pack(v ? static_cast<uint32_t>(v->size()) : UINT32_MAX);
     string body = key + v.value_or("");
     return header + pack(checksum(header)) + body + pack(checksum(body));
 }
@@ -163,8 +164,9 @@ void KVStore::compact() {
 
 void KVStore::flush() {
     string tmp=dir+"/sorted.tmp";
-    int fd=files::acquire(tmp,files::Mode::temporary);
+    int fd=-1;
     try {
+        fd=files::acquire(tmp,files::Mode::temporary);
         decltype(index) offsets;
         int64_t pos=0;
         for (const auto& [k,v] : merged("")) {
@@ -174,14 +176,23 @@ void KVStore::flush() {
             pos+=bytes.size();
         }
         files::sync(fd);
+        // The store mutex and exclusive LOCK protect the entire replacement.
+        // Windows may refuse to replace an open destination, even with delete sharing.
+        files::release(fd);
+        fd=-1;
+        files::release(table_fd);
+        table_fd=-1;
         files::replace(tmp,dir+"/sorted.sst");
         files::sync_directory(dir);
+        table_fd=files::acquire(dir+"/sorted.sst",files::Mode::table);
         // Replaying the old WAL over the new table is idempotent.
         files::truncate(log_fd,0);
         files::sync(log_fd);
         index.swap(offsets);
-        std::swap(table_fd,fd);
         pending.clear();
-        files::release(fd);
-    } catch (...) { files::release(fd); failed=true; throw; }
+    } catch (...) {
+        if (fd>=0) files::release(fd);
+        failed=true;
+        throw;
+    }
 }

@@ -13,9 +13,9 @@
 #endif
 using namespace std;
 namespace fs = std::filesystem;
-void require(bool ok) { if (!ok) throw runtime_error("test failed"); }
+#define require(ok) do { if (!(ok)) throw runtime_error("test failed at line " + to_string(__LINE__) + ": " #ok); } while (false)
 
-int main(int argc,char** argv) {
+int main(int argc,char** argv) try {
     if (argc==3 && string(argv[1])=="--child") {
         KVStore db(argv[2]);
         db.put("durable","yes");
@@ -93,4 +93,7 @@ int main(int argc,char** argv) {
     require(rejected);
     fs::remove_all(dir);
     cout<<"All checks passed\n";
+} catch (const std::exception& e) {
+    cerr << "Test failure: " << e.what() << '\n';
+    return 1;
 }
