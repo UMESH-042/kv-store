@@ -1,3 +1,6 @@
 data/
 *.exe
 build/
+
+# Local VS Code compiler settings
+.vscode/settings.json

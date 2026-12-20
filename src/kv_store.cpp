@@ -73,6 +73,95 @@ Record decode(int fd, int64_t pos) {
     return {body.substr(0,k),value,pos+16+int64_t(len)};
 }
 
+constexpr size_t max_runs = 8;
+
+string run_name(uint32_t id) {
+    if (id==0) return "sorted.sst"; // Original single-table format.
+    return "sst-"+std::to_string(id)+".sst";
+}
+
+template <typename Writer>
+void atomic_write(const string& dir, const string& name, Writer writer) {
+    string path=dir+"/"+name, tmp=path+".tmp";
+    int fd=files::acquire(tmp,files::Mode::temporary);
+    try {
+        writer(fd);
+        files::sync(fd);
+    } catch (...) {
+        files::release(fd);
+        throw;
+    }
+    // Windows requires the replacement source and destination to be closed.
+    files::release(fd);
+    files::replace(tmp,path);
+    files::sync_directory(dir);
+}
+
+std::vector<uint32_t> read_manifest(const string& dir) {
+    string path=dir+"/MANIFEST";
+    if (!std::filesystem::exists(path)) {
+        // Upgrade a v1 store using its original sorted table if present.
+        if (std::filesystem::exists(dir+"/sorted.sst")) return {0};
+        return {};
+    }
+    int fd=files::acquire(path,files::Mode::table);
+    string bytes;
+    try {
+        auto length=files::end(fd);
+        if (length<12 || length>int64_t(12+4*max_runs))
+            throw std::runtime_error("invalid manifest length");
+        bytes=read_at(fd,0,static_cast<size_t>(length));
+        if (bytes.size()!=static_cast<size_t>(length))
+            throw std::runtime_error("short manifest read");
+    } catch (...) {
+        files::release(fd);
+        throw;
+    }
+    files::release(fd);
+    if (bytes.substr(0,4)!="KV01" || checksum(bytes.substr(0,bytes.size()-4))!=
+        unpack(bytes,bytes.size()-4))
+        throw std::runtime_error("invalid manifest checksum or version");
+    auto count=unpack(bytes,4);
+    if (count==0 || count>max_runs || bytes.size()!=12+4*count)
+        throw std::runtime_error("invalid manifest count");
+    std::vector<uint32_t> ids;
+    for (uint32_t i=0; i<count; ++i) {
+        auto id=unpack(bytes,8+4*i);
+        if (!ids.empty() && id<=ids.back())
+            throw std::runtime_error("invalid manifest order");
+        ids.push_back(id);
+    }
+    return ids;
+}
+
+void write_manifest(const string& dir,const std::vector<uint32_t>& ids) {
+    string bytes="KV01"+pack(static_cast<uint32_t>(ids.size()));
+    for (auto id:ids) bytes+=pack(id);
+    bytes+=pack(checksum(bytes));
+    atomic_write(dir,"MANIFEST",[&](int fd){ append(fd,bytes); });
+}
+}
+
+struct KVStore::Table {
+    uint32_t id;
+    int fd=-1;
+    std::map<string,int64_t> index;
+    explicit Table(uint32_t n):id(n) {}
+    ~Table() { if (fd>=0) files::release(fd); }
+};
+
+std::unique_ptr<KVStore::Table> KVStore::open_table(uint32_t id) {
+    auto table=std::make_unique<Table>(id);
+    table->fd=files::acquire(dir+"/"+run_name(id),files::Mode::table);
+    auto end=files::end(table->fd);
+    for (int64_t p=0;p<end;) {
+        auto r=decode(table->fd,p);
+        if (!table->index.empty() && table->index.rbegin()->first>=r.key)
+            throw std::runtime_error("invalid sorted table order");
+        table->index.emplace(std::move(r.key),p);
+        p=r.next;
+    }
+    return table;
 }
 
 KVStore::KVStore(string directory, size_t flush_bytes)
@@ -80,18 +169,10 @@ KVStore::KVStore(string directory, size_t flush_bytes)
     try {
         std::filesystem::create_directories(dir);
         lock_fd = files::acquire(dir+"/LOCK",files::Mode::lock);
-        table_fd = files::acquire(dir+"/sorted.sst",files::Mode::table);
         log_fd = files::acquire(dir+"/wal.log",files::Mode::log);
         files::sync_directory(dir);
-        auto end = files::end(table_fd);
-        for (int64_t p=0; p<end;) {
-            auto r = decode(table_fd,p);
-            if (!r.value || (!index.empty() && index.rbegin()->first>=r.key))
-                throw std::runtime_error("invalid sorted table");
-            index[r.key] = p;
-            p = r.next;
-        }
-        end = files::end(log_fd);
+        for (auto id:read_manifest(dir)) tables.push_back(open_table(id));
+        auto end=files::end(log_fd);
         for (int64_t p=0; p<end;) {
             try {
                 auto r = decode(log_fd,p);
@@ -107,7 +188,8 @@ KVStore::KVStore(string directory, size_t flush_bytes)
 }
 
 void KVStore::release() {
-    for (int fd : {table_fd,log_fd,lock_fd}) if (fd>=0) files::release(fd);
+    tables.clear();
+    for (int fd : {log_fd,lock_fd}) if (fd>=0) files::release(fd);
 }
 KVStore::~KVStore() { release(); }
 void KVStore::check() {
@@ -125,7 +207,7 @@ void KVStore::update(const string& k,const Value& v) {
         append(log_fd,bytes);
         files::sync(log_fd);
         pending[k] = v;
-        if (size_t(files::end(log_fd))>=limit) flush();
+        if (size_t(files::end(log_fd))>=limit) flush_pending();
     } catch (...) { failed=true; throw; }
 }
 
@@ -133,20 +215,29 @@ Value KVStore::get(const string& k) {
     std::lock_guard guard(mutex);
     check();
     if (auto it=pending.find(k); it!=pending.end()) return it->second;
-    auto it=index.find(k);
-    if (it==index.end()) return {};
-    return decode(table_fd,it->second).value;
+    for (auto table=tables.rbegin();table!=tables.rend();++table) {
+        auto it=(*table)->index.find(k);
+        if (it!=(*table)->index.end())
+            return decode((*table)->fd,it->second).value;
+    }
+    return {};
 }
 
 MemTable KVStore::merged(const string& prefix) {
     MemTable result;
-    for (auto it=index.lower_bound(prefix); it!=index.end() &&
-         it->first.compare(0,prefix.size(),prefix)==0; ++it)
-        if (!pending.count(it->first))
-            result[it->first] = decode(table_fd,it->second).value;
-    for (auto it=pending.lower_bound(prefix); it!=pending.end() &&
-         it->first.compare(0,prefix.size(),prefix)==0; ++it)
-        if (it->second) result[it->first]=it->second;
+    // Newer entries override older entries, including deletion tombstones.
+    for (const auto& table:tables) {
+        for (auto it=table->index.lower_bound(prefix);it!=table->index.end() &&
+             it->first.compare(0,prefix.size(),prefix)==0;++it)
+            result[it->first]=decode(table->fd,it->second).value;
+    }
+    for (auto it=pending.lower_bound(prefix);it!=pending.end() &&
+         it->first.compare(0,prefix.size(),prefix)==0;++it)
+        result[it->first]=it->second;
+    for (auto it=result.begin();it!=result.end();) {
+        if (!it->second) it=result.erase(it);
+        else ++it;
+    }
     return result;
 }
 
@@ -159,39 +250,62 @@ MemTable KVStore::scan(const string& prefix) {
 void KVStore::compact() {
     std::lock_guard guard(mutex);
     check();
-    flush();
+    if (tables.empty() && pending.empty()) return;
+    publish(merged(""),true);
 }
 
 void KVStore::flush() {
-    string tmp=dir+"/sorted.tmp";
-    int fd=-1;
+    std::lock_guard guard(mutex);
+    check();
+    flush_pending();
+}
+
+void KVStore::flush_pending() {
+    if (pending.empty()) return;
+    if (tables.size()>=max_runs) {
+        publish(merged(""),true);
+    } else {
+        // Only the current MemTable is written. Preserve tombstones.
+        publish(pending,false);
+    }
+}
+
+void KVStore::publish(const MemTable& rows, bool replace_all) {
     try {
-        fd=files::acquire(tmp,files::Mode::temporary);
-        decltype(index) offsets;
-        int64_t pos=0;
-        for (const auto& [k,v] : merged("")) {
-            offsets[k]=pos;
-            auto bytes=encode(k,v);
-            append(fd,bytes);
-            pos+=bytes.size();
-        }
-        files::sync(fd);
-        // The store mutex and exclusive LOCK protect the entire replacement.
-        // Windows may refuse to replace an open destination, even with delete sharing.
-        files::release(fd);
-        fd=-1;
-        files::release(table_fd);
-        table_fd=-1;
-        files::replace(tmp,dir+"/sorted.sst");
-        files::sync_directory(dir);
-        table_fd=files::acquire(dir+"/sorted.sst",files::Mode::table);
-        // Replaying the old WAL over the new table is idempotent.
+        if (!tables.empty() && tables.back()->id==UINT32_MAX)
+            throw std::overflow_error("SSTable generation exhausted");
+        uint32_t id=tables.empty() ? 1 : tables.back()->id+1;
+        atomic_write(dir,run_name(id),[&](int fd){
+            for (const auto& [key,value]:rows) append(fd,encode(key,value));
+        });
+        auto next=open_table(id);
+
+        std::vector<uint32_t> ids;
+        if (!replace_all)
+            for (const auto& table:tables) ids.push_back(table->id);
+        ids.push_back(id);
+
+        // Publication is the commit point. Unlisted runs are never read.
+        write_manifest(dir,ids);
+        // A crash before this reset is safe: WAL replay is idempotent.
         files::truncate(log_fd,0);
         files::sync(log_fd);
-        index.swap(offsets);
+        if (replace_all) {
+            auto obsolete=std::move(tables);
+            tables.clear();
+            tables.push_back(std::move(next));
+            // Close old handles before deleting obsolete files (Windows).
+            for (auto& table:obsolete) {
+                auto name=run_name(table->id);
+                table.reset();
+                std::error_code ignored;
+                std::filesystem::remove(dir+"/"+name,ignored);
+            }
+        } else {
+            tables.push_back(std::move(next));
+        }
         pending.clear();
     } catch (...) {
-        if (fd>=0) files::release(fd);
         failed=true;
         throw;
     }

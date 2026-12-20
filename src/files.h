@@ -26,12 +26,14 @@ inline int64_t checked(int64_t result) {
     throw std::system_error(static_cast<int>(GetLastError()),std::system_category());
 }
 inline int acquire(const std::string& path, Mode mode) {
-    // Compaction closes both table handles before replacing the destination.
+    // Sorted runs are immutable. Only the LOCK file requires exclusive access.
     DWORD share = mode==Mode::lock ? 0 : FILE_SHARE_READ | FILE_SHARE_DELETE;
-    HANDLE h = CreateFileA(path.c_str(),GENERIC_READ|GENERIC_WRITE,share,nullptr,
-        mode==Mode::temporary ? CREATE_ALWAYS : OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+    DWORD access = mode==Mode::table ? GENERIC_READ : GENERIC_READ|GENERIC_WRITE;
+    DWORD creation = mode==Mode::table ? OPEN_EXISTING :
+        (mode==Mode::temporary ? CREATE_ALWAYS : OPEN_ALWAYS);
+    HANDLE h = CreateFileA(path.c_str(),access,share,nullptr,creation,FILE_ATTRIBUTE_NORMAL,nullptr);
     if (h==INVALID_HANDLE_VALUE) win_error();
-    int fd = _open_osfhandle(reinterpret_cast<intptr_t>(h),_O_BINARY|_O_RDWR);
+    int fd = _open_osfhandle(reinterpret_cast<intptr_t>(h),_O_BINARY|(mode==Mode::table ? _O_RDONLY : _O_RDWR));
     if (fd<0) {
         int err=errno;
         CloseHandle(h);
@@ -64,7 +66,7 @@ inline int acquire(const std::string& path, Mode mode) {
     int flags=mode==Mode::table ? O_RDONLY : O_RDWR;
     if (mode==Mode::temporary) flags|=O_TRUNC;
     if (mode==Mode::log) flags|=O_APPEND;
-    int fd=static_cast<int>(checked(::open(path.c_str(),flags|O_CREAT,0600)));
+    int fd=static_cast<int>(checked(::open(path.c_str(),flags|(mode==Mode::table ? 0 : O_CREAT),0600)));
     if (mode==Mode::lock && flock(fd,LOCK_EX|LOCK_NB)<0) {
         int err=errno;
         close(fd);

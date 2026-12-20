@@ -7,6 +7,7 @@ int main(int argc, char** argv) try {
         KVStore db(argv[1]);
         if (cmd=="put" && argc==5) db.put(argv[3],argv[4]);
         else if (cmd=="del" && argc==4) db.erase(argv[3]);
+        else if (cmd=="flush" && argc==3) db.flush();
         else if (cmd=="compact" && argc==3) db.compact();
         else if (cmd=="get" && argc==4) {
             auto v=db.get(argv[3]);
@@ -18,7 +19,7 @@ int main(int argc, char** argv) try {
         } else throw std::invalid_argument("invalid command or arguments");
         return 0;
     }
-    throw std::invalid_argument("kv DIR {put KEY VALUE|get KEY|del KEY|scan [PREFIX]|compact}");
+    throw std::invalid_argument("kv DIR {put KEY VALUE|get KEY|del KEY|scan [PREFIX]|flush|compact}");
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 2;
