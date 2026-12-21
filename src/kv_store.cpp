@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include <system_error>
 #include "files.h"
+#include "table_mapping.h"
 #include "bloom_filter.h"
 #include "block_cache.h"
 #include <algorithm>
@@ -87,14 +88,18 @@ Header parse_header(std::string_view h) {
     return {k,v};
 }
 
-Record parse_body(const Header& h,std::string_view body,int64_t pos) {
+void verify_body(const Header& h,std::string_view body) {
     size_t len=h.body_len();
     if (body.size()!=len+4) throw std::underflow_error("incomplete body");
     if (checksum(body.substr(0,len))!=unpack(body,len))
         throw std::runtime_error("bad record checksum");
+}
+
+Record parse_body(const Header& h,std::string_view body,int64_t pos) {
+    verify_body(h,body);
     Value value;
     if (h.value_len!=UINT32_MAX) value=string(body.substr(h.key_len,h.value_len));
-    return {string(body.substr(0,h.key_len)),std::move(value),pos+16+int64_t(len)};
+    return {string(body.substr(0,h.key_len)),std::move(value),pos+16+int64_t(h.body_len())};
 }
 
 Record decode(int fd,int64_t pos) {
@@ -188,16 +193,67 @@ void kv_test_crash_at(const char* stage) { crash_point=stage; }
 #endif
 
 struct KVStore::Table {
-    struct Block { string first; int64_t offset; size_t bytes; };
+    struct Block {
+        string first;
+        int64_t offset;
+        size_t bytes;
+        size_t begin; // First record in the parallel tag and offset arrays.
+    };
+    // Only starts within a block are stored. Oversized records start at zero.
+    static_assert(block_target<=UINT16_MAX);
+    string tags;
+    std::vector<uint16_t> offsets;
     uint32_t id;
     int fd=-1;
+    TableMapping mapping;
     std::vector<Block> blocks;
     string last_key;
+    size_t common=0;
+    std::vector<uint64_t> heads;
     size_t records=0;
     uint64_t file_bytes=0;
     BloomFilter bloom;
     explicit Table(uint32_t n):id(n) {}
     ~Table() { if (fd>=0) files::release(fd); }
+
+    // Pack up to eight bytes in lexical order, skipping the shared prefix.
+    // Equal heads (including zero-padded binary keys) need a full comparison.
+    uint64_t head(const string& key) const {
+        uint64_t n=0;
+        for (size_t i=0;i<8;++i) {
+            n<<=8;
+            if (common+i<key.size()) n|=static_cast<unsigned char>(key[common+i]);
+        }
+        return n;
+    }
+
+    void index_heads() {
+        if (blocks.empty()) return;
+        const auto& first=blocks.front().first;
+        while (common<first.size() && common<last_key.size() &&
+               first[common]==last_key[common]) ++common;
+        heads.reserve(blocks.size());
+        for (const auto& b:blocks) heads.push_back(head(b.first));
+    }
+
+    // The range check in get guarantees the query shares the run prefix.
+    // Scans can start outside the range and always use block_for instead.
+    size_t point_block(const string& key) const {
+        const auto target=head(key);
+        const auto end=std::upper_bound(heads.begin(),heads.end(),target);
+        if (end==heads.begin()) return 0;
+        size_t hi=static_cast<size_t>(end-heads.begin());
+        if (heads[hi-1]!=target || blocks[hi-1].first<=key) return hi-1;
+        // Only equal heads can still straddle the target. Keep tie-breaking
+        // bounded even when a long common prefix makes many heads identical.
+        size_t lo=static_cast<size_t>(std::lower_bound(heads.begin(),end,target)-heads.begin());
+        while (lo<hi) {
+            size_t mid=lo+(hi-lo)/2;
+            if (blocks[mid].first<=key) lo=mid+1;
+            else hi=mid;
+        }
+        return lo ? lo-1 : 0;
+    }
 
     size_t block_for(const string& key) const {
         auto it=std::upper_bound(blocks.begin(),blocks.end(),key,
@@ -211,23 +267,51 @@ std::unique_ptr<KVStore::Table> KVStore::open_table(uint32_t id) {
     table->fd=files::acquire(dir+"/"+run_name(id),files::Mode::table);
     auto end=files::end(table->fd);
     table->file_bytes=static_cast<uint64_t>(end);
+    // Rebuild indexes from the existing format. Validate every record, but
+    // read sequential windows instead of issuing two I/O calls per record.
+    constexpr size_t window=256*1024;
+    string buffer;
+    size_t cursor=0;
     std::vector<uint64_t> hashes;
     for (int64_t p=0;p<end;) {
-        auto r=decode(table->fd,p);
-        if (!hashes.empty() && table->last_key>=r.key)
+        auto ensure=[&](size_t needed) {
+            if (buffer.size()-cursor>=needed) return;
+            if (end-p<static_cast<int64_t>(needed))
+                throw std::underflow_error("incomplete sorted record");
+            size_t n=static_cast<size_t>(std::min<int64_t>(end-p,std::max(window,needed)));
+            buffer=read_at(table->fd,p,n);
+            cursor=0;
+            if (buffer.size()!=n) throw std::underflow_error("incomplete sorted table");
+        };
+        ensure(12);
+        const auto h=parse_header(std::string_view(buffer).substr(cursor,12));
+        const size_t length=16+h.body_len();
+        ensure(length); // May refill. Take views only after the last refill.
+        const auto body=std::string_view(buffer).substr(cursor+12,length-12);
+        verify_body(h,body);
+        const auto key=body.substr(0,h.key_len);
+        if (!hashes.empty() && std::string_view(table->last_key)>=key)
             throw std::runtime_error("invalid sorted table order");
-        size_t length=static_cast<size_t>(r.next-p);
-        // A record larger than 4 KiB occupies its own block.
         if (table->blocks.empty() || table->blocks.back().bytes+length>block_target)
-            table->blocks.push_back({r.key,p,length});
-        else table->blocks.back().bytes+=length;
-        hashes.push_back(BloomFilter::hash(r.key));
-        table->last_key=std::move(r.key);
-        p=r.next;
+            table->blocks.push_back({string(key),p,0,hashes.size()});
+        auto& block=table->blocks.back();
+        table->offsets.push_back(static_cast<uint16_t>(block.bytes));
+        block.bytes+=length;
+        hashes.push_back(BloomFilter::hash(key));
+        table->last_key.assign(key.data(),key.size());
+        cursor+=length;
+        p+=static_cast<int64_t>(length);
     }
+    table->index_heads();
+    table->mapping.open(table->fd,table->file_bytes);
+    table->offsets.shrink_to_fit();
     table->records=hashes.size();
     table->bloom=BloomFilter(hashes.size());
-    for (auto h:hashes) table->bloom.add_hash(h);
+    table->tags.reserve(hashes.size());
+    for (auto h:hashes) {
+        table->bloom.add_hash(h);
+        table->tags.push_back(static_cast<char>(h>>56));
+    }
     return table;
 }
 
@@ -241,7 +325,9 @@ std::shared_ptr<const string> KVStore::load_block(const Table& table,size_t i,bo
         }
         ++reads.cache_misses;
     }
-    auto bytes=std::make_shared<const string>(read_at(table.fd,block.offset,block.bytes));
+    auto bytes=table.mapping.data()
+        ? std::make_shared<const string>(table.mapping.data()+block.offset,block.bytes)
+        : std::make_shared<const string>(read_at(table.fd,block.offset,block.bytes));
     if (bytes->size()!=block.bytes) throw std::underflow_error("incomplete SSTable block");
     if (point_lookup) {
         ++reads.block_reads;
@@ -303,21 +389,32 @@ Value KVStore::get(const string& k) {
     std::lock_guard guard(mutex);
     check();
     if (auto it=pending.find(k); it!=pending.end()) return it->second;
+    const auto hash=BloomFilter::hash(k);
     for (auto table=tables.rbegin();table!=tables.rend();++table) {
         const auto& t=**table;
         if (t.blocks.empty() || k<t.blocks.front().first || k>t.last_key) continue;
         ++reads.bloom_checks;
-        if (!t.bloom.might_contain(k)) {
+        if (!t.bloom.might_contain_hash(hash)) {
             ++reads.bloom_negatives;
             continue;
         }
-        auto bytes=load_block(t,t.block_for(k),true);
-        for (size_t pos=0;pos<bytes->size();) {
-            auto r=decode_block(*bytes,pos);
-            if (r.key==k) return r.value; // Includes tombstones.
+        const auto i=t.point_block(k);
+        const auto first=t.blocks[i].begin;
+        const auto last=i+1<t.blocks.size() ? t.blocks[i+1].begin : t.records;
+        const auto tags=std::string_view(t.tags).substr(first,last-first);
+        const auto tag=static_cast<char>(hash>>56);
+        auto at=tags.find(tag);
+        if (at==std::string_view::npos) continue;
+        const auto bytes=load_block(t,i,true);
+        // A tag only narrows the candidates. Validate the checksum and full
+        // binary key even on the first match. A tombstone stops the search.
+        do {
+            ++reads.point_decodes;
+            auto r=decode_block(*bytes,t.offsets[first+at]);
+            if (r.key==k) return r.value;
             if (r.key>k) break;
-            pos=static_cast<size_t>(r.next);
-        }
+            at=tags.find(tag,at+1);
+        } while (at!=std::string_view::npos);
     }
     return {};
 }
@@ -329,8 +426,11 @@ ReadStats KVStore::stats() {
     result.runs=tables.size();
     for (const auto& t:tables) {
         result.records+=t->records;
+        if (t->mapping.data()) result.mapped_bytes+=t->file_bytes;
         result.index_entries+=t->blocks.size();
         result.bloom_bytes+=t->bloom.bytes();
+        result.lookup_index_bytes+=t->tags.capacity()+t->offsets.capacity()*sizeof(uint16_t)
+            +t->blocks.capacity()*sizeof(size_t)+t->heads.capacity()*sizeof(uint64_t);
     }
     result.cache_bytes=cache->bytes();
     result.cache_evictions=cache->evictions();

@@ -1,0 +1,58 @@
+name: Compare KV-Store with LevelDB or RocksDB
+on:
+  workflow_dispatch:
+    inputs:
+      engine:
+        description: Reference database
+        type: choice
+        options:
+          - leveldb
+          - rocksdb
+        default: leveldb
+      dataset:
+        description: Synthetic attendance history
+        type: choice
+        options:
+          - 1m
+          - 10m
+        default: 1m
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ENGINE: ${{ inputs.engine }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install reference database and compile the optional benchmark
+        run: |
+          case "$ENGINE" in
+            leveldb) pkg=libleveldb-dev; target=build/compare ;;
+            rocksdb) pkg=librocksdb-dev; target=build/compare-rocks ;;
+            *) exit 2 ;;
+          esac
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "$pkg"
+          dpkg-query -W "$pkg"
+          g++ --version
+          make "$target"
+          echo "BENCH=$target" >> "$GITHUB_ENV"
+      - name: Run paired trials
+        shell: bash
+        env:
+          DATASET: ${{ inputs.dataset }}
+        run: |
+          set -euo pipefail
+          sessions=100
+          if [[ "$DATASET" == "10m" ]]; then sessions=1000; fi
+          df -h /dev/shm .
+          stage=$(mktemp -d /dev/shm/kv-pair.XXXXXXXX)
+          "$BENCH" build/paired 10000 "$sessions" 100000 "$stage/history" | tee build/comparison.txt
+          {
+            echo "### Paired results ($DATASET rows)"
+            echo '~~~text'
+            grep -E '^(rocksdb=|leveldb=|kv lookup_index_bytes=|median |engine=.* (open_ms|reopen_ms|phase=roster|verified_arrivals)|Comparison checks passed)' build/comparison.txt
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"

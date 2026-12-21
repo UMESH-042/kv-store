@@ -5,6 +5,9 @@ void print_stats(const ReadStats& s) {
     std::cout << "runs=" << s.runs
               << " records=" << s.records
               << " index_entries=" << s.index_entries
+              << " lookup_index_bytes=" << s.lookup_index_bytes
+              << " mapped_bytes=" << s.mapped_bytes
+              << " point_decodes=" << s.point_decodes
               << " bloom_bytes=" << s.bloom_bytes << '\n'
               << "bloom_checks=" << s.bloom_checks
               << " bloom_negatives=" << s.bloom_negatives

@@ -1,5 +1,6 @@
 #include "kv_store.h"
 #include "bloom_filter.h"
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -178,6 +179,89 @@ void test_read_path(const fs::path& root) {
         require(stats.block_reads==2 && stats.cache_hits==0 && stats.cache_bytes==0);
         require(!db.get(key(0)) && db.get("large")==string(9000,'x'));
     }
+}
+
+void test_lookup_index(const fs::path& root) {
+    const auto dir=(root/"lookup-index").string();
+    // Force a same-tag collision in one block. The second key must not
+    // return the first key's value or skip a newer deletion.
+    map<unsigned,string> tags;
+    string a,b;
+    for (int i=0;i<=256;++i) {
+        string k="tag/"+to_string(i);
+        auto tag=static_cast<unsigned>(BloomFilter::hash(k)>>56);
+        if (tags.count(tag)) { a=min(k,tags[tag]); b=max(k,tags[tag]); break; }
+        tags[tag]=k;
+    }
+    require(!a.empty() && a<b);
+    {
+        KVStore db(dir);
+        db.put(a,"first");
+        db.put(b,"second");
+        db.flush();
+        require(db.get(b)=="second");
+        require(db.stats().point_decodes==2 && db.stats().lookup_index_bytes>0);
+        db.put(a,"updated");
+        db.erase(b);
+        db.flush();
+        require(!db.get(b) && db.get(a)=="updated");
+    }
+    {
+        KVStore db(dir);
+        require(!db.get(b));
+        db.compact();
+        require(!db.get(b) && db.get(a)=="updated");
+    }
+
+    // Mixed binary keys, zero padding and equal eight-byte heads across
+    // multiple blocks. End a record five bytes before a window boundary.
+    const auto run=root/"windows";
+    MemTable expected;
+    expected[""]=string(256*1024-21,'X');
+    expected[string(1,'\0')]="";
+    expected[string(2,'\0')]=string(300000,'Y');
+    for (int i=0;i<100;++i) {
+        string k=string("shared-prefix\0",14)+char(i)+string(i%7,'\0');
+        expected[k]=string(2500+11*i,char(i));
+    }
+    expected["\xFF"]="last"; // Single binary byte, including on signed-char builds.
+    {
+        KVStore db(run.string(),4*1024*1024);
+        for (const auto& row:expected) db.put(row.first,*row.second);
+        db.flush();
+    }
+    for (size_t cache:{0u,8192u}) {
+        KVStore db(run.string(),4*1024*1024,cache);
+        for (const auto& row:expected) {
+            require(db.get(row.first)==row.second);
+            auto miss=row.first+"!";
+            if (!expected.count(miss)) require(!db.get(miss));
+        }
+        require(db.scan()==expected);
+        require(db.scan("shared").size()==100);
+    }
+    // Reject both a damaged payload and a cut-off trailer during open.
+    const auto file=run/"sst-1.sst";
+    auto must_reject=[&] {
+        bool failed=false;
+        try { KVStore db(run.string()); } catch (const runtime_error&) { failed=true; }
+        require(failed);
+    };
+    {
+        fstream out(file,ios::in|ios::out|ios::binary);
+        out.seekp(256*1024+100);
+        out.put('Z');
+        require(out.good());
+    }
+    must_reject();
+    {
+        fstream out(file,ios::in|ios::out|ios::binary);
+        out.seekp(256*1024+100);
+        out.put('Y');
+    }
+    { KVStore db(run.string()); require(db.get("")==expected.at("")); }
+    fs::resize_file(file,fs::file_size(file)-1);
+    must_reject();
 }
 
 void test_streaming_partial_compaction(const fs::path& root) {
@@ -375,6 +459,7 @@ int main(int argc,char** argv) try {
     require(rejected);
     test_multiple_runs(path);
     test_read_path(path);
+    test_lookup_index(path);
     test_streaming_partial_compaction(path);
 #ifdef KVSTORE_TEST_FAILPOINTS
     test_publication_crashes(path,fs::absolute(argv[0]).string());

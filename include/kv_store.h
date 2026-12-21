@@ -9,6 +9,9 @@ struct ReadStats {
     size_t runs=0, records=0, index_entries=0, bloom_bytes=0, cache_bytes=0;
     uint64_t bloom_checks=0, bloom_negatives=0, block_reads=0;
     uint64_t cache_hits=0, cache_misses=0, cache_evictions=0;
+    size_t lookup_index_bytes=0; // Tag/offset capacity and added per-block metadata.
+    uint64_t point_decodes=0; // Full record comparisons on point reads.
+    uint64_t mapped_bytes=0; // Virtual mapping length, not resident RAM.
 };
 
 struct WriteStats {

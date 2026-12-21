@@ -13,6 +13,10 @@ In a recorded Windows workload of 10,000 point lookups, the LRU cache reduced en
 
 [Attendance benchmark and design exercise](docs/attendance.md) covers 1 million and 10 million synthetic records, session scans, duplicate check-ins, restart time and synchronous log costs. It includes native PowerShell instructions and raw Linux results.
 
+[Indexed reads and benchmark results](docs/indexed-reads.md) compares the original and optimized engine using identical attendance records and an accelerated LevelDB build. The optional comparison workflow can also target RocksDB. Neither external library is required for the regular CLI or tests.
+
+[Windows comparison with LevelDB 1.23](docs/windows-indexed-reads.md) reports 586,035 random successful lookups/s for indexed KV-Store and 357,886/s for LevelDB on one million synthetic attendance records. The report includes individual trials, latency, startup costs and memory trade-offs for this single-threaded workload.
+
 ## Windows 11 and VS Code
 
 Clone the repository or extract the ZIP to a fresh directory on D: and open the folder containing build.cmd in VS Code. Use a local NTFS directory and a simple ASCII path. Install the Microsoft C/C++ extension. The script detects MSVC Build Tools or a recent thread-enabled MinGW-w64 g++ on PATH. If neither is present, install the Desktop development with C++ workload including the Windows SDK in Visual Studio Build Tools.
@@ -91,8 +95,9 @@ The manifest is authoritative. An unlisted run can be left behind if a process e
 
 ## Read-path optimizations
 
-- **Bloom filter:** each run gets approximately ten bits per physical record and seven probes. The filter includes tombstones. A negative result skips the run; a positive result still requires a key comparison. Filters are rebuilt at startup and checked against a deterministic sample in the tests.
-- **Sparse index:** only the first key and byte offset of each logical block are indexed. Records are grouped into blocks of approximately 4 KiB without changing the on-disk record format. An oversized record occupies a block by itself. A binary search locates the candidate block.
+- Each run has a **Bloom filter** with approximately ten bits per physical record. All seven probes stay within one 512-bit group or a smaller filter for tiny runs. Tombstones participate so a deletion can hide an older value.
+- The **sparse block index** stores each block’s first key and byte range. Packed key prefixes narrow the binary search for point lookups. Equal prefixes require full-key comparisons.
+- The **record index** stores a one-byte hash tag and two-byte offset for each physical record in memory. Only matching tags trigger record decoding. The engine checks the complete key and checksums before accepting a match. A large record occupies a block by itself at offset zero.
 - **LRU block cache:** point lookups share a cache of up to 1 MiB of block payload (configurable in the C++ API) and 4,096 entries. A hit moves the entry to the front of the list. Eviction removes the least recently used entry. Large blocks that exceed the budget bypass the cache. Scans and compaction bypass the cache, and any compaction clears it.
 - **Counters:** the probe command performs several point lookups in the same process, then reports their Bloom and cache activity.
 
@@ -114,9 +119,11 @@ flowchart TD
     D --> E{Key range and Bloom match?}
     E -->|No| D
     E -->|Maybe| F[Binary search sparse index]
-    F --> G{Block cached?}
+    F --> T{Matching key tag?}
+    T -->|No| D
+    T -->|Yes| G{Block cached?}
     G -->|No| H[Read and cache block]
-    G -->|Yes| I[Search block records]
+    G -->|Yes| I[Check candidate records]
     H --> I
     I -->|Found| C
     I -->|Absent| D
@@ -161,4 +168,4 @@ Run make test or build.cmd to exercise abrupt process exit, a partial log write,
 
 One process owns a database directory. Threads share one KVStore instance and operations serialize under a mutex. Use a dedicated trusted directory. A failed write may have reached disk. Reopen after an I/O error.
 
-Sparse run indexes and Bloom filters stay in memory. Startup reads every run to reconstruct the index and filter, using a temporary hash vector per run. The file format does not yet persist these structures. Full scans materialize their results in memory. Streaming compaction retains a block and current record per selected run, but the subsequent metadata rebuild still uses a temporary hash vector. Reads and writes serialize during compaction. This implementation is intended for local small-to-medium datasets; it has no background workers, persistent indexes, or level-specific key-range layout.
+Block and record indexes and Bloom filters stay in memory. The record index adds roughly three bytes per entry plus block metadata. The engine attempts a read-only mapping for each immutable table. Compile with -DKVSTORE_NO_MMAP to force ordinary file reads. Startup reads every run to reconstruct the index and filter, using a temporary hash vector per run. The file format does not yet persist these structures. Full scans materialize their results in memory. Streaming compaction retains a block and current record per selected run, but the subsequent metadata rebuild still uses a temporary hash vector. Reads and writes serialize during compaction. This implementation is intended for local small-to-medium datasets; it has no background workers, persistent indexes, or level-specific key-range layout.

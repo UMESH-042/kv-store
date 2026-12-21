@@ -16,7 +16,8 @@ flowchart TD
     L --> M
     L -->|On miss| FI[Range and Bloom checks]
     FI --> SI[Sparse block index]
-    SI --> C[LRU block cache]
+    SI --> TI[Candidate record tags]
+    TI --> C[LRU block cache]
     C -->|Miss| S
     S -->|Selected runs| K[K-way compaction]
     M --> K
@@ -28,6 +29,7 @@ flowchart TD
 | `include/kv_store.h` | Public API, metrics and engine ownership |
 | `include/memtable.h` | Ordered key/value map and tombstone representation |
 | `src/kv_store.cpp` | Record format, WAL, manifest, lookups, flush and compaction |
+| `src/table_mapping.h` | Read-only SSTable mapping with ordinary file reads as fallback |
 | `src/files.h` | POSIX and Windows file operations, synchronization and locking |
 | `include/bloom_filter.h` | Bloom filter with stable key hashing |
 | `src/block_cache.h` | Byte-bounded LRU cache indexed by generation and offset |
@@ -48,7 +50,7 @@ A completed operation is recoverable after a process exits at the tested boundar
 
 ## Lookup and tombstones
 
-GET checks the MemTable first. It examines sorted runs in reverse generation order, skips ranges outside the key, and checks each Bloom filter. A negative Bloom result avoids an index lookup and block load. A positive result requires verification by binary-searching the sparse index, loading the candidate block and comparing its records. The cache uses the generation and block offset as its identity.
+GET checks the MemTable first. It examines sorted runs in reverse generation order, skips ranges outside the key, and checks each Bloom filter. A negative Bloom result avoids an index lookup and block load. A positive result triggers a binary search over the first keys of the blocks, accelerated by packed prefixes. Within the chosen block, matching one-byte tags yield offsets to candidate records. The engine checks their checksums and full keys before returning a result. Even a tag collision can never establish equality by itself. The cache uses the generation and block offset as its identity.
 
 If a matching record is a deletion tombstone, the result is missing immediately. Returning an older value would resurrect a deleted key. Prefix scans merge matching records by generation and remove tombstones after incorporating the MemTable.
 
@@ -64,7 +66,9 @@ All integers in the record and manifest formats are little-endian.
 | Key and optional value | Variable |
 | FNV-1a payload checksum | 4 |
 
-The WAL and SSTables share the record format. Keys and values may contain binary bytes and may each be up to 16 MiB. SSTables are strictly sorted with unique keys per run. Logical 4 KiB blocks are computed from record boundaries while opening a run. Large records occupy their own block. The sparse index, Bloom filter and cache are reconstructed in memory.
+The WAL and SSTables share the record format. Keys and values may contain binary bytes and may each be up to 16 MiB. SSTables are strictly sorted with unique keys per run. Logical 4 KiB blocks are computed from record boundaries while opening a run. Large records occupy their own block. The engine reads 256 KiB windows during reconstruction, rereading a boundary record from its start and allowing larger windows for oversized records. It validates order and checksums while rebuilding the sparse index, record offsets, hash tags and Bloom filter. The cache starts empty. Existing files require no migration.
+
+A table may hold a read-only file mapping. A cache miss copies a complete block from the mapping or uses the checked file-read fallback. The cache owns its copies and enforces the same byte limit. Mapping length is virtual address space. Resident pages depend on the OS. Never truncate or replace a live table externally. A fault on a mapped page can terminate the process, for example following a storage I/O failure. Define KVSTORE_NO_MMAP at compile time to use the checked read path exclusively.
 
 The manifest has magic KV01, a 32-bit count, ascending 32-bit run IDs, and an FNV-1a checksum. ID zero identifies a legacy single sorted table. New runs use generation IDs greater than the latest active generation. Missing referenced files, invalid ordering, and checksum errors fail opening rather than silently using damaged data.
 
