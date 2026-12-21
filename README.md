@@ -8,6 +8,8 @@
 
 Use it for a local bookmark manager, a small attendance tracker, or a hands-on introduction to log-structured merge trees (LSM trees). The engine needs a C++17 compiler and no external database. One process owns a directory at a time.
 
+**Local HTTP preview** · [Connect a Node.js backend or try the PowerShell demo](docs/http-api.md). This optional source build is separate from the v1.1.0 CLI archives. [HTTP benchmark and Windows results](docs/http-api.md#benchmark-the-local-http-api).
+
 ## Quick start
 
 Clone the project or extract the source ZIP. Open the folder containing `build.cmd` and `Makefile` in your terminal. These examples create a small demo database inside the ignored `data` folder.
@@ -160,7 +162,7 @@ The ranking changed with the workload. In a **separate Linux run** against the c
 
 - One process owns each store. Threads share one instance and operations run under a mutex. Compaction blocks other calls.
 - Keys and values are binary strings up to 16 MiB each. Scans collect matching records in memory.
-- There are no multi-key transactions, network server, replication or snapshots. A read followed by a write is two operations.
+- There are no multi-key transactions, replication or snapshots. A read followed by a write is two operations.
 - Tests cover selected process crashes. Power-loss durability remains unverified. Keep [backups of the closed database](docs/user-guide.md#back-up-and-restore).
 
 [Setup and troubleshooting](docs/user-guide.md) · [Cache and write amplification](docs/benchmark-results.md) · [Attendance workload](docs/attendance.md) · [Original LevelDB study](docs/leveldb-comparison.md)

@@ -48,3 +48,8 @@ if(BUILD_TESTING)
   add_test(NAME workloads-smoke COMMAND "${CMAKE_COMMAND}"
     "-DPROGRAM=$<TARGET_FILE:workloads>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/workloads.cmake")
 endif()
+
+option(KVSTORE_HTTP "Build the loopback JSON API (downloads two pinned headers)" OFF)
+if(KVSTORE_HTTP)
+  include(cmake/http.cmake)
+endif()
