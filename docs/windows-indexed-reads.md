@@ -2,7 +2,7 @@
 
 KV-Store handled **586,035 random successful lookups/s** across 100 sessions, up from 76,690 before indexing. LevelDB 1.23 handled 357,886/s in the paired run. KV-Store led in all four trials of each point-read pattern. Check-in throughput was close. LevelDB opened faster.
 
-[Per-trial measurements for both runs](windows-indexed-reads.csv) · [Index design and separate Linux measurements](indexed-reads.md) · [Benchmark code](../tools/compare.cpp)
+[Offline benchmark explorer](benchmark.html) · [Per-trial measurements for both runs](windows-indexed-reads.csv) · [Index design and separate Linux measurements](indexed-reads.md) · [Benchmark code](../tools/compare.cpp)
 
 ## Throughput
 

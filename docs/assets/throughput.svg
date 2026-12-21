@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="474" viewBox="0 0 1100 474" role="img" aria-labelledby="title desc">
+  <title id="title">KV-Store and LevelDB 1.23 on one million attendance records</title>
+  <desc id="desc">Median throughput in operations per second. Bars share a scale within each row. The two engines have similar check-in rates.</desc>
+  <rect width="1100" height="474" rx="18" fill="#0c2032"/>
+  <g font-family="Arial,sans-serif" fill="#f3f7fa">
+    <text x="38" y="51" font-size="28" font-weight="bold">Throughput</text>
+    <text x="38" y="80" font-size="17" fill="#b6c8d8">Median operations per second · Windows · 1M records</text>
+    <rect x="729" y="43" width="16" height="16" rx="4" fill="#64e4bf"/>
+    <text x="756" y="57" font-size="18">KV-Store</text>
+    <rect x="885" y="43" width="16" height="16" rx="4" fill="#87aeff"/>
+    <text x="912" y="57" font-size="18">LevelDB 1.23</text>
+    <path d="M38 105h1024" stroke="#284255"/>
+    <text x="38" y="151" font-size="21" font-weight="bold">Random hits</text>
+    <rect x="270" y="123" width="620" height="16" rx="4" fill="#20394c"/>
+    <rect x="270" y="123" width="620.00" height="16" rx="4" fill="#64e4bf"/>
+    <text x="1060" y="138" font-size="20" font-family="monospace" fill="#64e4bf" text-anchor="end">586,035</text>
+    <rect x="270" y="149" width="620" height="16" rx="4" fill="#20394c"/>
+    <rect x="270" y="149" width="378.63" height="16" rx="4" fill="#87aeff"/>
+    <text x="1060" y="164" font-size="20" font-family="monospace" fill="#87aeff" text-anchor="end">357,886</text>
+    <path d="M38 183h1024" stroke="#284255"/>
+    <text x="38" y="229" font-size="21" font-weight="bold">Latest session</text>
+    <rect x="270" y="201" width="620" height="16" rx="4" fill="#20394c"/>
+    <rect x="270" y="201" width="620.00" height="16" rx="4" fill="#64e4bf"/>
+    <text x="1060" y="216" font-size="20" font-family="monospace" fill="#64e4bf" text-anchor="end">2,133,331</text>
+    <rect x="270" y="227" width="620" height="16" rx="4" fill="#20394c"/>
+    <rect x="270" y="227" width="128.71" height="16" rx="4" fill="#87aeff"/>
+    <text x="1060" y="242" font-size="20" font-family="monospace" fill="#87aeff" text-anchor="end">442,887</text>
+    <path d="M38 261h1024" stroke="#284255"/>
+    <text x="38" y="307" font-size="21" font-weight="bold">Missing keys</text>
+    <rect x="270" y="279" width="620" height="16" rx="4" fill="#20394c"/>
+    <rect x="270" y="279" width="620.00" height="16" rx="4" fill="#64e4bf"/>
+    <text x="1060" y="294" font-size="20" font-family="monospace" fill="#64e4bf" text-anchor="end">5,579,756</text>
+    <rect x="270" y="305" width="620" height="16" rx="4" fill="#20394c"/>
+    <rect x="270" y="305" width="132.08" height="16" rx="4" fill="#87aeff"/>
+    <text x="1060" y="320" font-size="20" font-family="monospace" fill="#87aeff" text-anchor="end">1,188,631</text>
+    <path d="M38 339h1024" stroke="#284255"/>
+    <text x="38" y="385" font-size="21" font-weight="bold">Sync check-ins</text>
+    <rect x="270" y="357" width="620" height="16" rx="4" fill="#20394c"/>
+    <rect x="270" y="357" width="620.00" height="16" rx="4" fill="#64e4bf"/>
+    <text x="1060" y="372" font-size="20" font-family="monospace" fill="#64e4bf" text-anchor="end">1,117</text>
+    <rect x="270" y="383" width="620" height="16" rx="4" fill="#20394c"/>
+    <rect x="270" y="383" width="615.25" height="16" rx="4" fill="#87aeff"/>
+    <text x="1060" y="398" font-size="20" font-family="monospace" fill="#87aeff" text-anchor="end">1,108</text>
+    <path d="M38 417h1024" stroke="#284255"/>
+    <text x="38" y="450" font-size="17" fill="#b6c8d8">Compare bars within each pair. Each workload has its own scale.</text>
+    <text x="1060" y="450" font-size="17" text-anchor="end" fill="#b6c8d8">4 trials · 1 caller</text>
+  </g>
+</svg>

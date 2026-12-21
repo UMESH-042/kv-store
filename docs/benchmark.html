@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KV-Store · Benchmark explorer</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#102338;--muted:#4c6076;--line:#d8e1e9;--green:#00765d;--blue:#355fb7;--mint:#64e4bf;--sky:#87aeff}
+body{margin:0;background:#f0f4f7;color:var(--ink);font:16px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header{background:#0c2032;color:white}
+.wrap{width:min(1080px,92%);margin:auto}
+nav,.row,.barlabel,.cap{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+nav{padding:19px 0}
+.logo{display:flex;align-items:center;gap:10px;font-size:23px;font-weight:750;letter-spacing:-1px}
+.logo span{color:var(--mint)}
+button,select{font:inherit;font-size:14px;font-weight:600;border:1px solid var(--line);border-radius:9px;color:inherit;background:white;cursor:pointer;padding:10px 15px}
+button:hover,select:hover{border-color:#6c8998}
+button:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #db8635;outline-offset:3px}
+#export{background:transparent;border:1px solid #577183;display:flex;align-items:center;gap:9px}
+#export:hover{background:#213c50}
+main{padding:36px 0}
+.kicker{color:var(--green);font:700 12px/1.4 ui-monospace,monospace;text-transform:uppercase;letter-spacing:1.6px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(32px,5vw,48px);line-height:1.16;letter-spacing:-2px;margin:6px 0 9px}
+h2{font-size:21px;letter-spacing:-.5px}
+p{color:var(--muted)}
+.controls{display:flex;align-items:end;flex-wrap:wrap;justify-content:space-between;gap:15px;margin:28px 0 16px}
+label,.small{font-size:13px;font-weight:600;color:var(--muted)}
+select{max-width:100%;display:block;color:var(--ink);margin-top:5px;min-height:44px}
+#metrics{display:flex;gap:3px;background:#dde6ec;border-radius:11px;padding:4px}
+#metrics button{background:transparent;border:none;padding:9px 14px}
+#metrics [aria-pressed=true]{background:white;box-shadow:0 2px 3px #0d294019}
+#metrics button:hover{background:#ffffff99}
+#phases{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:16px}
+#phases button{text-align:left;display:flex;flex-direction:column;justify-content:space-between;gap:10px;padding:15px;border-radius:12px}
+#phases b{font-size:21px;letter-spacing:-.6px}
+#phases [aria-pressed=true]{background:#d6f5eb;border-color:#00876e;box-shadow:inset 0 0 0 1px #00876e;color:#005845}
+.grid{display:grid;grid-template-columns:1.35fr 1fr;gap:16px}
+.panel{background:white;border:1px solid var(--line);border-radius:15px;padding:24px;min-width:0}
+.chart{background:linear-gradient(125deg,#0c2032,#123349);color:white;border:none}
+.chart p,.chart .small{color:#c4d7e5}
+.chart .cap span{color:#bfe1f1;font-size:13px}
+.barlabel{margin:21px 0 6px;font-size:14px}
+.barlabel b{font:600 20px/1.2 ui-monospace,monospace}
+.track{background:#2a4558;height:15px;border-radius:4px;overflow:hidden}
+.fill{height:100%;border-radius:4px;background:var(--mint)}
+#refbar{background:var(--sky)}
+#note{margin-top:21px;font-size:15px;border-top:1px solid #3e5869;padding-top:15px}
+#note strong{color:white}
+table{width:100%;text-align:right;border-collapse:collapse;font-size:14px;margin-top:12px}
+th,td{padding:9px 0;border-bottom:1px solid #e2e9ef}
+th{font-size:13px;font-weight:650;color:var(--muted)}
+td:first-child,th:first-child{text-align:left}
+td:nth-child(2){color:var(--green);font-weight:650}
+td:nth-child(3){color:var(--blue)}
+tr:last-child td{border:0}
+.hint{font-size:14px;margin:11px 0 0}
+.lower{margin-top:16px}
+.lower .row{align-items:baseline}
+.lower td,.lower th{width:25%}
+details{margin:16px 0;background:#fff;border-radius:14px;border:1px solid var(--line);padding:18px 24px}
+summary{font-weight:650;cursor:pointer}
+details p{max-width:89ch;font-size:15px;margin-top:12px}
+footer{font-size:13px;color:var(--muted);padding:4px 0}
+@media(max-width:850px){
+  .grid{grid-template-columns:1fr}
+  #phases{grid-template-columns:repeat(3,1fr)}
+}
+@media(max-width:570px){
+  #phases{grid-template-columns:1fr 1fr;gap:7px}
+  #phases button{padding:11px;gap:3px;font-size:13px}
+  #phases b{font-size:18px}
+  .panel,details{padding:16px}
+  .controls{margin:18px 0 12px}
+  label,select{width:100%}
+  #metrics{width:100%}
+  #metrics button{flex:auto;padding:9px 4px;font-size:13px}
+  .lower table,.lower th{font-size:12px;overflow-wrap:anywhere}
+  table{font-size:13px}
+  .barlabel b{font-size:17px}
+  main{padding:25px 0}
+  #export{padding:9px}
+  h2{font-size:19px}
+}
+</style>
+<body>
+<header>
+  <nav class="wrap">
+    <div class="logo">
+      <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true">
+        <path fill="#87aeff" d="M1 25 18 17 35 25 18 33Z"/>
+        <path fill="#39b5b9" d="M1 18 18 10 35 18 18 26Z"/>
+        <path fill="#64e4bf" d="M1 11 18 3 35 11 18 19Z"/>
+      </svg>
+      <div>KV-Store<span>.</span></div>
+    </div>
+    <button id="export">
+      <svg width="16" height="16" aria-hidden="true" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M9 1v10M5 7l4 4 4-4M2 11v5h14v-5"/></svg>Export CSV
+    </button>
+  </nav>
+</header>
+<main class="wrap">
+  <div class="kicker">Windows &nbsp; / &nbsp; 1,000,000 attendance records</div>
+  <h1>Benchmark explorer</h1>
+  <p>KV-Store and LevelDB 1.23 &nbsp;·&nbsp; 100 sessions of 10,000 trainees &nbsp;·&nbsp; One caller</p>
+  <noscript>Enable JavaScript to view the charts or open the CSV in a spreadsheet.</noscript>
+  <div class="controls">
+    <label>Comparison
+      <select id="run">
+        <option value="indexed">Indexed KV-Store vs LevelDB</option>
+        <option value="baseline">Original KV-Store vs LevelDB</option>
+        <option value="change">Indexed vs original KV-Store</option>
+      </select>
+    </label>
+    <div id="metrics" role="group" aria-label="Metric">
+      <button data-value="ops_s">Throughput</button>
+      <button data-value="p50_us">p50 latency</button>
+      <button data-value="p99_us">p99 latency</button>
+    </div>
+  </div>
+  <p class="small" id="units"></p>
+  <div id="phases" role="group" aria-label="Workload" style="margin-top:8px"></div>
+  <div class="grid">
+    <section class="panel chart" aria-live="polite" aria-atomic="true">
+      <div class="cap"><h2 id="heading"></h2><span id="direction"></span></div>
+      <div class="barlabel"><span id="lead"></span><b id="aval"></b></div>
+      <div class="track"><div id="bar" class="fill"></div></div>
+      <div class="barlabel"><span id="ref"></span><b id="bval"></b></div>
+      <div class="track"><div id="refbar" class="fill"></div></div>
+      <p id="note"></p>
+    </section>
+    <section class="panel">
+      <div class="cap"><h2 id="trialhead"></h2><span id="detail" class="small"></span></div>
+      <table aria-labelledby="trialhead" id="trials"></table>
+      <p class="hint" id="scope"></p>
+    </section>
+  </div>
+  <section class="panel lower">
+    <div class="row"><h2>Opening the store</h2><p class="small">Milliseconds · Lower is better · One observation each</p></div>
+    <table id="opening" aria-label="Time to open or reopen in milliseconds"></table>
+    <p class="hint">Difference subtracts the right column from the left. KV-Store verifies records and rebuilds indexes on open. Reopen follows 4,000 check-ins.</p>
+  </section>
+  <details>
+    <summary>How to interpret these measurements</summary>
+    <p>These are recorded results from one Windows machine. This file works offline and runs no database operations. Export CSV saves all 68 timed phase observations, including both builds and both LevelDB controls. Open and reopen times come from the separate console summaries.</p>
+    <p>The original and indexed runs each have a paired LevelDB control. Each uses a single caller, identical query sequences for both engines, a 1 MiB block cache, a 16 MiB buffer setting, checksums, synchronous writes and no compression. Engine order alternates across four trials. A full scan warms the system before point reads.</p>
+    <p>Throughput counts operations per second. For latency, p50 is the middle call time and p99 covers 99% of calls in a trial. The summary takes the median of four trial statistics, using the two middle values. Console rounding can affect the last decimal. Very short calls are sensitive to timer precision. Roster scans use a single pass of 100 sessions.</p>
+    <p>The indexed engine uses an additional 3.06 MiB lookup index and 1.19 MiB of Bloom filters. Memory mappings span 37.81 MiB of file data. Total resident RAM was unmeasured. These results cover embedded operations on synthetic data. They cannot predict cold storage, simultaneous clients, sustained compaction or network performance.</p>
+    <p>Both engines verified one million historical records before reads and after a clean reopen, preserved all 4,000 check-ins and rejected 4,000 sequential retries. Concurrent duplicate prevention and power-loss recovery are separate questions.</p>
+  </details>
+  <footer>Recorded on Windows · MSYS2 UCRT64 g++ 16.2.0 · LevelDB 1.23 · Source in docs/windows-indexed-reads.csv</footer>
+</main>
+<script type="text/plain" id="csv">
+run,engine,phase,trial,ops,wall_ms,ops_s,p50_us,p99_us
+baseline,kv,roster,1,100,329.39,303.59,3266.90,3630.30
+baseline,leveldb,roster,1,100,379.15,263.75,3819.10,4212.00
+baseline,kv,history,1,100000,1289.18,77568.97,12.50,27.90
+baseline,leveldb,history,1,100000,280.63,356334.74,2.70,4.60
+baseline,kv,history,2,100000,1285.07,77816.71,12.50,28.00
+baseline,leveldb,history,2,100000,279.59,357662.11,2.70,4.60
+baseline,kv,history,3,100000,1319.08,75810.59,12.70,30.20
+baseline,leveldb,history,3,100000,282.39,354124.70,2.70,4.70
+baseline,kv,history,4,100000,1322.68,75604.21,12.70,29.80
+baseline,leveldb,history,4,100000,285.76,349947.44,2.70,4.60
+baseline,kv,recent,1,100000,709.56,140932.67,6.90,15.60
+baseline,leveldb,recent,1,100000,226.51,441473.43,2.20,4.00
+baseline,kv,recent,2,100000,699.92,142873.33,6.80,14.30
+baseline,leveldb,recent,2,100000,227.09,440361.03,2.20,4.00
+baseline,kv,recent,3,100000,686.76,145611.38,6.70,14.00
+baseline,leveldb,recent,3,100000,235.98,423759.16,2.20,4.00
+baseline,kv,recent,4,100000,683.96,146206.85,6.70,13.90
+baseline,leveldb,recent,4,100000,226.20,442081.57,2.20,4.00
+baseline,kv,missing,1,100000,32.50,3077226.07,0.10,0.70
+baseline,leveldb,missing,1,100000,85.26,1172915.96,0.70,2.70
+baseline,kv,missing,2,100000,32.52,3075286.08,0.20,0.70
+baseline,leveldb,missing,2,100000,85.24,1173213.20,0.70,2.70
+baseline,kv,missing,3,100000,46.24,2162737.33,0.20,0.90
+baseline,leveldb,missing,3,100000,89.55,1116648.45,0.80,2.80
+baseline,kv,missing,4,100000,31.72,3152654.69,0.10,0.70
+baseline,leveldb,missing,4,100000,85.91,1164056.27,0.70,2.70
+baseline,kv,checkin,1,1000,889.45,1124.29,874.40,1239.50
+baseline,leveldb,checkin,1,1000,898.53,1112.93,870.00,1612.80
+baseline,kv,checkin,2,1000,911.15,1097.51,875.90,1264.60
+baseline,leveldb,checkin,2,1000,893.80,1118.82,874.90,1272.20
+baseline,kv,checkin,3,1000,893.96,1118.61,877.30,1245.10
+baseline,leveldb,checkin,3,1000,917.79,1089.57,900.90,1279.40
+baseline,kv,checkin,4,1000,898.25,1113.28,890.00,1234.60
+baseline,leveldb,checkin,4,1000,929.60,1075.73,911.10,1279.90
+indexed,kv,roster,1,100,335.53,298.04,3202.80,4706.80
+indexed,leveldb,roster,1,100,373.66,267.62,3748.80,3987.20
+indexed,kv,history,1,100000,175.32,570381.03,1.60,3.50
+indexed,leveldb,history,1,100000,279.06,358346.26,2.70,4.60
+indexed,kv,history,2,100000,184.93,540732.87,1.70,3.80
+indexed,leveldb,history,2,100000,283.27,353020.71,2.70,4.70
+indexed,kv,history,3,100000,163.78,610577.03,1.50,3.40
+indexed,leveldb,history,3,100000,278.30,359322.66,2.70,4.60
+indexed,kv,history,4,100000,166.20,601689.06,1.60,3.40
+indexed,leveldb,history,4,100000,279.78,357426.12,2.70,4.50
+indexed,kv,recent,1,100000,45.83,2182014.96,0.40,0.90
+indexed,leveldb,recent,1,100000,234.30,426811.26,2.20,4.10
+indexed,kv,recent,2,100000,47.67,2097869.82,0.40,0.90
+indexed,leveldb,recent,2,100000,226.22,442051.47,2.20,4.00
+indexed,kv,recent,3,100000,46.22,2163607.69,0.40,0.80
+indexed,leveldb,recent,3,100000,224.00,446424.98,2.20,4.00
+indexed,kv,recent,4,100000,47.55,2103053.84,0.40,0.90
+indexed,leveldb,recent,4,100000,225.37,443723.05,2.20,4.00
+indexed,kv,missing,1,100000,18.14,5512344.90,0.10,0.50
+indexed,leveldb,missing,1,100000,82.82,1207388.25,0.70,2.60
+indexed,kv,missing,2,100000,17.76,5629394.45,0.10,0.50
+indexed,leveldb,missing,2,100000,84.70,1180682.15,0.70,2.70
+indexed,kv,missing,3,100000,18.08,5530117.02,0.10,0.50
+indexed,leveldb,missing,3,100000,83.65,1195507.28,0.70,2.70
+indexed,kv,missing,4,100000,17.39,5750960.41,0.10,0.50
+indexed,leveldb,missing,4,100000,84.62,1181755.12,0.70,2.70
+indexed,kv,checkin,1,1000,897.71,1113.94,888.40,1273.60
+indexed,leveldb,checkin,1,1000,911.12,1097.55,888.80,1627.20
+indexed,kv,checkin,2,1000,893.59,1119.08,874.70,1283.10
+indexed,leveldb,checkin,2,1000,917.69,1089.69,887.20,1262.20
+indexed,kv,checkin,3,1000,868.69,1151.15,855.00,1210.60
+indexed,leveldb,checkin,3,1000,889.37,1124.39,872.20,1247.50
+indexed,kv,checkin,4,1000,907.43,1102.02,875.40,1237.50
+indexed,leveldb,checkin,4,1000,894.16,1118.36,877.10,1254.50
+</script>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+const raw = el('csv').textContent.trim() + '\n';
+const [fields, ...lines] = raw.trim().split(/\r?\n/).map(line => line.split(','));
+const rows = lines.map(cols => Object.fromEntries(fields.map((k,i) => [k,i < 3 ? cols[i] : Number(cols[i])])));
+const pair = {
+  indexed: ['indexed/kv','indexed/leveldb'],
+  baseline: ['baseline/kv','baseline/leveldb'],
+  change: ['indexed/kv','baseline/kv']
+};
+const engines = {
+  'indexed/kv': ['Indexed KV-Store','Indexed',100.34,121.58],
+  'indexed/leveldb': ['LevelDB 1.23','LevelDB',13.71,27.31],
+  'baseline/kv': ['Original KV-Store','Original',2953.62,2926.08],
+  'baseline/leveldb': ['LevelDB 1.23','LevelDB',19.86,29.45]
+};
+const phases = {
+  history:['Random hits','100,000 lookups across the entire history per trial.'],
+  recent:['Latest session','100,000 lookups within the last 10,000 records per trial.'],
+  missing:['Missing keys','100,000 guaranteed misses per trial. Each key ends with an extra x.'],
+  checkin:['Check-ins','1,000 lookups and synchronous inserts per trial. Retries are outside the timer.'],
+  roster:['Roster scans','One pass of 100 scans. One operation returns a complete 10,000-person roster.']
+};
+const fixed = (x,dp=2) => x.toLocaleString('en-US',{minimumFractionDigits:dp,maximumFractionDigits:dp});
+let phase = 'history', metric = 'ops_s';
+function values(engine,work) {
+  return rows.filter(r => r.run+'/'+r.engine === engine && r.phase === work).map(r => r[metric]);
+}
+function median(xs) {
+  const a = xs.slice().sort((x,y)=>x-y);
+  return (a[Math.floor((a.length-1)/2)] + a[Math.floor(a.length/2)])/2;
+}
+function table(id,head,body) {
+  const t=el(id);
+  t.replaceChildren();
+  const add = (row,labels,tag) => labels.forEach(label=>{
+    const cell=document.createElement(tag);
+    cell.textContent=label;
+    row.append(cell);
+  });
+  add(t.createTHead().insertRow(),head,'th');
+  const b=t.createTBody();
+  body.forEach(line=>add(b.insertRow(),line,'td'));
+}
+for (const [id,[label]] of Object.entries(phases)) {
+  const button = document.createElement('button');
+  button.dataset.value=id;
+  button.append(label,document.createElement('b'));
+  el('phases').append(button);
+}
+function render() {
+  const [left,right]=pair[el('run').value];
+  const a=engines[left], b=engines[right];
+  const rate=metric==='ops_s', unit=rate?'ops/s':'µs';
+  const caption=rate?'throughput':metric==='p50_us'?'p50 latency':'p99 latency';
+  const fmt=x=>fixed(x,rate && x>=1000?0:2);
+  for (const btn of el('metrics').children) btn.setAttribute('aria-pressed',btn.dataset.value===metric);
+  el('units').textContent=a[0]+' · '+caption+' ('+unit+') · Choose a workload';
+  for (const btn of el('phases').children) {
+    const key=btn.dataset.value;
+    btn.lastChild.textContent=fmt(median(values(left,key)));
+    btn.setAttribute('aria-pressed',key===phase);
+  }
+  const xs=values(left,phase), ys=values(right,phase);
+  const x=median(xs), y=median(ys);
+  el('heading').textContent=phases[phase][0];
+  el('direction').textContent=(rate?'Higher':'Lower')+' is better';
+  el('lead').textContent=a[0];
+  el('ref').textContent=b[0];
+  el('aval').textContent=fmt(x)+' '+unit;
+  el('bval').textContent=fmt(y)+' '+unit;
+  el('bar').style.width=100*x/Math.max(x,y)+'%';
+  el('refbar').style.width=100*y/Math.max(x,y)+'%';
+  const ratio=x/y;
+  const plus=ratio>1?'+':'';
+  const text=rate && ratio>=1.1 ? fixed(ratio)+'× the throughput of '+b[0] :
+    plus+fixed((ratio-1)*100,1)+'% '+caption+' relative to '+b[0];
+  el('note').textContent=a[0]+' · '+text+'. '+(phase==='roster'?'One timed pass.':
+    Math.abs(ratio-1)<.03?'Small differences can reflect timing variation.':'Median of four trials.');
+  el('trialhead').textContent=xs.length===1?'Single pass':'Trial results';
+  el('detail').textContent=caption+' · '+unit;
+  table('trials',['Trial',a[1],b[1]],xs.map((v,i)=>[String(i+1),fixed(v),fixed(ys[i])]));
+  el('scope').textContent=phases[phase][1];
+  table('opening',['Stage',a[1],b[1],'Difference'],['Open','Reopen'].map((label,i)=>{
+    const u=a[2+i],v=b[2+i];
+    return [label,fixed(u),fixed(v),(u>v?'+':'')+fixed(u-v)];
+  }));
+}
+for(const name of ['phases','metrics']) {
+  for(const button of el(name).children) button.onclick=()=>{
+    if(name==='phases') phase=button.dataset.value;
+    else metric=button.dataset.value;
+    render();
+  };
+}
+el('run').onchange=render;
+el('export').onclick=()=>{
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(new Blob([raw],{type:'text/csv;charset=utf-8'}));
+  link.download='windows-indexed-reads.csv';
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+};
+render();
+</script>
+</body>
+</html>

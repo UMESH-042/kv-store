@@ -54,6 +54,12 @@ GET checks the MemTable first. It examines sorted runs in reverse generation ord
 
 If a matching record is a deletion tombstone, the result is missing immediately. Returning an older value would resurrect a deleted key. Prefix scans merge matching records by generation and remove tombstones after incorporating the MemTable.
 
+### Index and cache budgets
+
+The Bloom filter uses about ten bits per physical record, including tombstones. All seven probes use the same group of up to 512 bits. Packed eight-byte prefixes accelerate the sparse index search. Full keys resolve ties. Each record adds a one-byte tag and a two-byte offset within its block.
+
+The default LRU cache holds up to 1 MiB of block payload and 4,096 entries. Hits refresh recency. Oversized blocks bypass it. Scans and compaction bypass the point cache, and replacing existing runs clears it. The configured cache budget excludes the indexes, Bloom filters and OS page cache.
+
 ## On-disk format
 
 All integers in the record and manifest formats are little-endian.
@@ -71,6 +77,8 @@ The WAL and SSTables share the record format. Keys and values may contain binary
 A table may hold a read-only file mapping. A cache miss copies a complete block from the mapping or uses the checked file-read fallback. The cache owns its copies and enforces the same byte limit. Mapping length is virtual address space. Resident pages depend on the OS. Never truncate or replace a live table externally. A fault on a mapped page can terminate the process, for example following a storage I/O failure. Define KVSTORE_NO_MMAP at compile time to use the checked read path exclusively.
 
 The manifest has magic KV01, a 32-bit count, ascending 32-bit run IDs, and an FNV-1a checksum. ID zero identifies a legacy single sorted table. New runs use generation IDs greater than the latest active generation. Missing referenced files, invalid ordering, and checksum errors fail opening rather than silently using damaged data.
+
+A legacy database with only `sorted.sst` can be read without a manifest. The next successful flush of pending changes or full compaction publishes a manifest. An incomplete trailing WAL record is truncated during replay. Checksum failures cause an error.
 
 ## Streaming compaction
 

@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="248" viewBox="0 0 1100 248" role="img" aria-labelledby="title desc">
+  <title id="title">KV-Store</title>
+  <desc id="desc">An embedded C++17 database for Windows and Linux. Three stacked layers represent immutable sorted tables.</desc>
+  <defs>
+    <linearGradient id="bg"><stop stop-color="#091728"/><stop offset="1" stop-color="#103342"/></linearGradient>
+    <linearGradient id="face" x2="1" y2=".4"><stop stop-color="#52e1b7"/><stop offset="1" stop-color="#9ef4d6"/></linearGradient>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.1" fill="#98e8e1" opacity=".24"/></pattern>
+    <pattern id="iso" width="64" height="32" patternUnits="userSpaceOnUse"><path d="M0 16 32 0 64 16 32 32Z" stroke="#b5f2f4" stroke-width=".8" opacity=".10" fill="none"/></pattern>
+    <g id="slab" stroke-linejoin="round">
+      <path d="M-128 0 0 54 128 0v17L0 71l-128-54Z" fill="#0a273b" stroke="currentColor"/>
+      <path d="M-128 0 0 54v17l-128-54Z" fill="currentColor" opacity=".4"/>
+      <path d="M-128 0 0-54 128 0 0 54Z" fill="currentColor"/>
+      <path d="m19 55 33-14m6-2 17-7m23-10 12-5" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <rect width="1100" height="248" rx="18" fill="url(#bg)"/>
+  <path d="M538 0H1080Q1100 0 1100 20V228Q1100 248 1080 248H538Z" fill="url(#dots)"/>
+  <path d="m535 136 272-136h154l139 69v114l-130 65H760Z" fill="url(#iso)"/>
+  <g font-family="Verdana,Arial,sans-serif">
+    <text x="48" y="49" font-family="monospace" font-weight="bold" font-size="15" letter-spacing="2.4" fill="#6ce7c6">C++17   /   WINDOWS + LINUX</text>
+    <text x="43" y="136" font-size="85" letter-spacing="-4" font-weight="bold" fill="#f4f8fb">KV-Store<tspan fill="#68efc9">.</tspan></text>
+    <text x="48" y="189" font-size="24" fill="#c3d6e1">An embedded LSM-tree database</text>
+  </g>
+  <g fill="none" stroke="#7ddcc9" opacity=".62" stroke-width="1.6">
+    <path d="m821 60-101 43h-98l-50 21h-44m266 4-112 47h-70m293-56 135-57h60M901 148l94 40h105"/>
+    <g fill="#80f3bc"><circle cx="528" cy="124" r="4"/><circle cx="612" cy="175" r="4"/><circle cx="995" cy="188" r="4"/><circle cx="1040" cy="62" r="4"/></g>
+  </g>
+  <g transform="translate(849 78)">
+    <use href="#slab" y="78" color="#6d98ec"/>
+    <use href="#slab" y="39" color="#4ab9c4"/>
+    <use href="#slab" color="#62e6c6"/>
+    <path d="M-128 0 0-54 128 0 0 54Z" fill="url(#face)" stroke="#bdffe8"/>
+    <g transform="matrix(1 .42 -1 .42 0 -38)" fill="#103849">
+      <rect x="8" y="11" width="17" height="68" rx="3"/><rect x="32" y="11" width="17" height="45" rx="3"/>
+      <rect x="32" y="63" width="17" height="16" rx="3"/><rect x="56" y="11" width="26" height="25" rx="3"/>
+      <rect x="56" y="43" width="26" height="36" rx="3"/>
+    </g>
+  </g>
+</svg>
