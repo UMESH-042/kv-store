@@ -18,10 +18,10 @@ test: build/tests
 
 # Optional. The regular build and test suite do not depend on LevelDB.
 LEVELDB_LIBS ?= -lleveldb
-build/compare: tools/compare.cpp src/kv_store.cpp include/*.h src/*.h
+build/compare: tools/compare.cpp tools/reference_store.h src/kv_store.cpp include/*.h src/*.h
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -DNDEBUG -Iinclude $(LEVELDB_CPPFLAGS) -pthread $(filter %.cpp,$^) $(LEVELDB_LIBS) -o $@
 
-build/compare-rocks: tools/compare.cpp src/kv_store.cpp include/*.h src/*.h
+build/compare-rocks: tools/compare.cpp tools/reference_store.h src/kv_store.cpp include/*.h src/*.h
 	mkdir -p build
 	$(CXX) $(CXXFLAGS) -DNDEBUG -DKV_ROCKSDB -Iinclude -pthread $(filter %.cpp,$^) -lrocksdb -o $@

@@ -1,0 +1,46 @@
+name: Compare performance with a baseline
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Trusted commit or tag from this repository
+        default: e818928
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compile the same workload driver against both engine versions
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          set -euo pipefail
+          old=$(git rev-parse --verify --end-of-options "$BASE^{commit}")
+          git worktree add --detach "$RUNNER_TEMP/base" "$old"
+          mkdir -p build/results
+          echo "Base $old and current $GITHUB_SHA" > build/results/environment.txt
+          g++ --version >> build/results/environment.txt
+          grep -m1 "model name" /proc/cpuinfo >> build/results/environment.txt || true
+          flags=(-std=c++17 -O2 -DNDEBUG -pthread)
+          g++ "${flags[@]}" -I"$RUNNER_TEMP/base/include" tools/workloads.cpp "$RUNNER_TEMP/base/src/kv_store.cpp" -o build/base
+          g++ "${flags[@]}" -Iinclude tools/workloads.cpp src/kv_store.cpp -o build/current
+      - name: Verify both runs and report changes
+        run: |
+          set -euo pipefail
+          build/base build/db-before > build/results/base.csv
+          build/current build/db-after > build/results/current.csv
+          head -1 build/results/environment.txt >> "$GITHUB_STEP_SUMMARY"
+          python3 tools/performance.py build/results/{base,current}.csv | tee build/results/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: performance-${{ github.run_id }}
+          path: build/results
+          if-no-files-found: error

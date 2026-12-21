@@ -2,7 +2,7 @@
 
 ![KV-Store · An embedded C++17 key-value engine for Windows and Linux](docs/assets/kv-store.svg)
 
-[Quick start](#quick-start) · [User guide](docs/user-guide.md) · [C++ example](examples/attendance.cpp) · [Benchmarks](#benchmarks) · [Architecture](docs/architecture.md) · [Tests](.github/workflows/test.yml)
+[Quick start](#quick-start) · [User guide](docs/user-guide.md) · [C++ example](examples/attendance.cpp) · [Benchmarks](#benchmarks) · [Architecture](docs/architecture.md) · [Tests](.github/workflows/test.yml) · [MIT licence](LICENSE)
 
 **Store a key and a value in a local directory, then read them back after your program exits.** KV-Store runs inside your C++ application. It also ships with a command-line tool, so you can explore the database before writing any C++.
 
@@ -69,6 +69,8 @@ int main() {
 
 [Build a complete attendance example](docs/user-guide.md#embed-the-engine) that updates a record, deletes another, closes the store and checks the results after reopening.
 
+**Using CMake?** Add the repository with `add_subdirectory` and link `KVStore::kvstore`. The [build guide](docs/building.md) includes a parent project and instructions for CTest.
+
 ## Command reference
 
 Run `kv DIRECTORY COMMAND`. Use `.\build\kv.exe` on Windows or `./build/kv` on Linux in place of `kv`.
@@ -129,6 +131,19 @@ Record offsets and hash tags narrow the search inside a block. Buffered reads re
 
 **Scope.** One Windows machine, one application thread, warm reads after scanning all rosters, four paired trials, 1 MiB block caches and synchronous writes. LevelDB opened faster (13.71 ms vs 100.34 ms). Both verified every historical record and 4,000 arrivals after reopening. These measurements cover local embedded calls. [Run a small benchmark yourself](docs/user-guide.md#run-a-small-benchmark).
 
+### Does the result hold for other applications?
+
+The ranking changed with the workload. In a **separate Linux run** against the classic-level variant of LevelDB 1.20, repeated session reads favored KV-Store. LevelDB led on random 8 KiB values. The inventory ranking changed between runs. These are synthetic single-caller measurements.
+
+| Workload | KV-Store ops/s | LevelDB ops/s |
+|---|---:|---:|
+| Sessions with frequent repeat reads | 2,174,568 | 765,361 |
+| Catalog with 10% misses | 487,781 | 669,651 |
+| Random 8 KiB documents | 77,117 | 445,675 |
+| Inventory with updates and deletes | 5,380 | 5,839 |
+
+[Four workload definitions, both runs and limitations](docs/workloads.md) · [Raw trial data](docs/workloads-linux.csv)
+
 ## How it works
 
 | Operation | What the engine does |
@@ -139,7 +154,7 @@ Record offsets and hash tags narrow the search inside a block. Buffered reads re
 | Compact | Merges sorted records, keeps the newest version and drops deletion markers when safe. |
 | Recover | Reopens the tables listed in the manifest and replays the log. |
 
-[Architecture diagram and crash recovery](docs/architecture.md) · [Implementation](src/kv_store.cpp) · [Regression tests](tests/test.cpp)
+[System design and trade-offs](docs/system-design.md) · [Architecture diagram and crash recovery](docs/architecture.md) · [Implementation](src/kv_store.cpp) · [Regression tests](tests/test.cpp)
 
 ## Before using real data
 
@@ -149,3 +164,9 @@ Record offsets and hash tags narrow the search inside a block. Buffered reads re
 - Tests cover selected process crashes. Power-loss durability remains unverified. Keep [backups of the closed database](docs/user-guide.md#back-up-and-restore).
 
 [Setup and troubleshooting](docs/user-guide.md) · [Cache and write amplification](docs/benchmark-results.md) · [Attendance workload](docs/attendance.md) · [Original LevelDB study](docs/leveldb-comparison.md)
+
+## Project resources
+
+[Contributing](CONTRIBUTING.md) · [Build with CMake](docs/building.md) · [Dashboard, releases and regression tracking](docs/maintainers.md) · [Releases](https://github.com/UMESH-042/kv-store/releases)
+
+KV-Store is available under the [MIT licence](LICENSE). LevelDB and RocksDB are optional comparison dependencies with their own licences.
