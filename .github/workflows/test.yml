@@ -29,3 +29,15 @@ jobs:
       - run: cmake -S . -B build/ci -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/ci --config Release --parallel 2
       - run: ctest --test-dir build/ci -C Release --output-on-failure
+  local-api:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cmake -S . -B build/http -DKVSTORE_HTTP=ON
+      - run: cmake --build build/http --config Release --target kv-server --parallel 1
+      - run: ctest --test-dir build/http -C Release -R http-api --output-on-failure
