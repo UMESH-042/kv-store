@@ -19,7 +19,7 @@ Open the workflow run. Follow the deployment URL shown by the publish job. Check
 
 ## Prepare downloadable binaries
 
-Pick an unused `vMAJOR.MINOR.PATCH` version. The example uses `v1.1.0`. Start on a clean, tested main branch. Confirm that the local commit matches the remote and inspect the tags first.
+Pick an unused `vMAJOR.MINOR.PATCH` version. The example uses `v1.2.0`. Start on a clean, tested main branch. Confirm that the local commit matches the remote and inspect the tags first.
 
 ```powershell
 git fetch origin --tags
@@ -31,7 +31,7 @@ git tag --list
 When you are ready to create a new remote tag, run this block. It leaves existing tags intact. The build uses the tag so that source and binaries come from the same revision.
 
 ```powershell
-$tag = "v1.1.0"
+$tag = "v1.2.0"
 if ((git rev-parse HEAD) -ne (git rev-parse origin/main)) { throw 'Check the current commit' }
 if (git tag --list $tag) { throw 'Pick a new tag' }
 git tag -a $tag -m "KV-Store $tag"
@@ -42,9 +42,41 @@ gh workflow run release.yml --ref $tag
 gh run list --workflow release.yml --limit 1
 ```
 
-The [release job](../.github/workflows/release.yml) runs CTest on Windows x64 and Ubuntu 24.04 x64. It packages the CLI, quick start, dashboard and licence. It runs the extracted CLI through write, flush, compaction and read commands, checks SHA-256 files, then creates an **unpublished draft**. The Linux binary needs compatible system libraries. It is not a universal static build.
+The [release job](../.github/workflows/release.yml) runs CTest on Windows x64 and Ubuntu 24.04 x64. It packages the CLI, server, Node example, Postman collections, startup instructions, Windows launcher, dashboard, guides and licence notices. Each platform tests the extracted HTTP server and runs the example and collection requests. The Windows job also starts a server with PowerShell. The collection smoke test substitutes the generated ID and token without launching Postman. It runs the extracted CLI through write, flush, compaction and read commands, checks SHA-256 files, then creates an **unpublished draft**. The Linux binary needs compatible system libraries. It is not a universal static build.
 
 Open **Releases**, review the draft, download the appropriate archive and compare its SHA-256 with the accompanying file. For example, from the Windows download folder use `Get-FileHash .\kv-store-windows-x64.zip`. Extract into a new folder and follow `START-HERE.txt`. Edit the release notes and publish only after review. The existing `v1.0.0` tag predates these workflows.
+
+### Verify a download
+
+Use the appropriate command in the folder containing both files. Compare against the release digest as well. Stop if verification fails.
+
+~~~powershell
+$archive = 'kv-store-windows-x64.zip'
+$expected = ((Get-Content "$archive.sha256" -Raw).Trim() -split '\s+')[0]
+if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch' }
+~~~
+
+~~~bash
+sha256sum --check kv-store-linux-x64.tar.gz.sha256
+~~~
+
+### Test packaging without publishing
+
+From the source root with Python 3.9+, Node 20+ and CMake, run the following on Linux.
+On Windows use the Visual Studio x64 generator with `-A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`
+at configure time. Package with `python tools/package_cli.py build/kit/Release/kv.exe windows-x64`.
+
+~~~bash
+cmake -S . -B build/kit -DKVSTORE_HTTP=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build/kit --config Release --parallel 1
+ctest --test-dir build/kit -C Release --output-on-failure
+python3 tools/package_cli.py build/kit/kv linux-x64
+~~~
+
+For an early review, download the preview artifact from an Engine tests run. The artifact wrapper contains the actual kit and checksum. The workflow requests seven days of retention.
+
+The CLI and server must be siblings. The archive and digest go to `build/packages`.
+The Windows launcher test needs port 4080 free. Use CI if your local demo is running.
 
 ## Track regressions
 

@@ -1,9 +1,10 @@
-"""Package only the CLI, offline benchmark, quick start and licence. Run at repo root."""
+"""Build and test the CLI and local HTTP developer kit. Run at repo root."""
 import argparse
 import hashlib
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
@@ -12,36 +13,54 @@ def package(binary, platform):
     name = "kv.exe" if windows else "kv"
     if binary.name != name or not binary.is_file():
         raise ValueError(f"Expected an existing {name} for {platform}")
+    server = binary.with_name("kv-server.exe" if windows else "kv-server")
     base = "kv-store-" + platform
     output = Path("build/packages").resolve()
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp) / base
         stage.mkdir()
-        shutil.copy2(binary, stage / name)
-        shutil.copy("LICENSE", stage)
-        shutil.copy("docs/benchmark.html", stage)
-        cmd = r".\kv.exe" if windows else "./kv"
-        (stage / "START-HERE.txt").write_text(
-            f"KV-Store for {platform}\n\nExtract the archive first. Open a terminal in this folder.\n"
-            f"Use a fresh writable directory for demo-data.\n\n"
-            f"{cmd} demo-data put user:01 Ada\n{cmd} demo-data get user:01\n"
-            f"{cmd} demo-data scan user:\n{cmd} demo-data del user:01\n\n"
-            "The get prints Ada. Each command reopens the same directory.\n"
-            "Back up the entire directory with the database closed.\n"
-            "Open benchmark.html locally to explore recorded Windows measurements.\n"
-            "Guide: https://github.com/UMESH-042/kv-store/blob/main/docs/user-guide.md\n",
-            encoding="utf-8")
+        files = {
+            name: binary,
+            server.name: server,
+            "benchmark.html": Path("docs/benchmark.html"),
+            "START-HERE.txt": Path("docs/START-HERE.txt"),
+        }
+        for item in ("LICENSE", "THIRD-PARTY-NOTICES.txt", "docs/http-api.md",
+                     "docs/user-guide.md", "docs/http-windows.csv", "examples/shop.mjs",
+                     "examples/postman/Connection.postman_collection.json",
+                     "examples/postman/Inventory.postman_collection.json"):
+            files[item] = Path(item)
+        if windows:
+            files["start-server.ps1"] = Path("tools/start-server.ps1")
+        for item, source in files.items():
+            target = stage / item
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+        html = (stage / "benchmark.html").read_text(encoding="utf-8")
+        if files["docs/http-windows.csv"].read_text().strip() not in html:
+            raise ValueError("Refresh the HTTP dataset in benchmark.html")
         path = Path(shutil.make_archive(str(output / base), "zip" if windows else "gztar",
                                         root_dir=tmp, base_dir=base))
         verify = Path(tmp) / "unpack"
         shutil.unpack_archive(path, verify)
-        cli = str(verify / base / name)
+        kit = verify / base
+        for item, source in files.items():
+            if (kit / item).read_bytes() != source.read_bytes():
+                raise ValueError(f"Archive mismatch for {item}")
+        cli = str(kit / name)
         db = str(Path(tmp) / "demo")
         for args in (["put", "id", "verified"], ["flush"], ["compact"]):
             subprocess.run([cli, db, *args], check=True)
         if subprocess.check_output([cli, db, "get", "id"], text=True).strip() != "verified":
             raise RuntimeError("Extracted CLI could not recover a value")
+        subprocess.run([sys.executable, "tests/http_api.py", str(kit / server.name)],
+                       check=True, timeout=90)
+        subprocess.run(["node", str(Path("tests/kit_client.mjs").resolve())],
+                       cwd=kit, check=True, timeout=60)
+        if windows:
+            subprocess.run(["powershell.exe", "-NoProfile", "-File", "tests/kit_windows.ps1",
+                            str(kit)], check=True, timeout=60)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     Path(str(path) + ".sha256").write_bytes(f"{digest}  {path.name}\n".encode("ascii"))
     print(path)

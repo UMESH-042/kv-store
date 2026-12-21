@@ -38,6 +38,19 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: cmake -S . -B build/http -DKVSTORE_HTTP=ON
-      - run: cmake --build build/http --config Release --target kv-server --parallel 1
+      - run: cmake -S . -B build/http -DKVSTORE_HTTP=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+      - run: cmake --build build/http --config Release --target kv kv-server --parallel 1
       - run: ctest --test-dir build/http -C Release -R http-api --output-on-failure
+      - name: Test extracted Windows kit
+        if: runner.os == 'Windows'
+        run: python tools/package_cli.py build/http/Release/kv.exe windows-x64
+      - name: Test extracted Linux kit
+        if: runner.os == 'Linux'
+        run: python3 tools/package_cli.py build/http/kv linux-x64
+      - name: Keep tested preview archives for review
+        uses: actions/upload-artifact@v6
+        with:
+          name: preview-${{ matrix.os }}
+          path: build/packages/*
+          if-no-files-found: error
+          retention-days: 7

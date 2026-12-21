@@ -1,0 +1,247 @@
+{
+  "info": {
+    "name": "KV-Store | Inventory demo",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "1. Confirm demo key is unused",
+      "request": {
+        "method": "GET",
+        "url": "http://127.0.0.1:4080/v1/kv/demo:postman:{{demoId}}",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{vault:KV_TOKEN}}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.collectionVariables.set('demoId', pm.variables.replaceIn('{{$guid}}'));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 404\", () => pm.response.to.have.status(404));",
+              "pm.test(\"Check JSON\", () => pm.expect(pm.response.json()).to.eql({\"error\": \"missing key\"}));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Create stock",
+      "request": {
+        "method": "PUT",
+        "url": "http://127.0.0.1:4080/v1/kv/demo:postman:{{demoId}}",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{vault:KV_TOKEN}}",
+              "type": "string"
+            }
+          ]
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"value\": {\n    \"product\": \"Laptop\",\n    \"stock\": 50\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 204\", () => pm.response.to.have.status(204));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Verify stock 50",
+      "request": {
+        "method": "GET",
+        "url": "http://127.0.0.1:4080/v1/kv/demo:postman:{{demoId}}",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{vault:KV_TOKEN}}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Check JSON\", () => pm.expect(pm.response.json()).to.eql({\"key\": 'demo:postman:' + pm.collectionVariables.get('demoId'), \"value\": {\"product\": \"Laptop\", \"stock\": 50}}));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Replace stock",
+      "request": {
+        "method": "PUT",
+        "url": "http://127.0.0.1:4080/v1/kv/demo:postman:{{demoId}}",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{vault:KV_TOKEN}}",
+              "type": "string"
+            }
+          ]
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"value\": {\n    \"product\": \"Laptop\",\n    \"stock\": 49\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 204\", () => pm.response.to.have.status(204));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Verify stock 49",
+      "request": {
+        "method": "GET",
+        "url": "http://127.0.0.1:4080/v1/kv/demo:postman:{{demoId}}",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{vault:KV_TOKEN}}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"Check JSON\", () => pm.expect(pm.response.json()).to.eql({\"key\": 'demo:postman:' + pm.collectionVariables.get('demoId'), \"value\": {\"product\": \"Laptop\", \"stock\": 49}}));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "6. Delete demo stock",
+      "request": {
+        "method": "DELETE",
+        "url": "http://127.0.0.1:4080/v1/kv/demo:postman:{{demoId}}",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{vault:KV_TOKEN}}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 204\", () => pm.response.to.have.status(204));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "7. Confirm deletion",
+      "request": {
+        "method": "GET",
+        "url": "http://127.0.0.1:4080/v1/kv/demo:postman:{{demoId}}",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{vault:KV_TOKEN}}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 404\", () => pm.response.to.have.status(404));",
+              "pm.test(\"Check JSON\", () => pm.expect(pm.response.json()).to.eql({\"error\": \"missing key\"}));"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

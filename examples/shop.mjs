@@ -8,6 +8,7 @@ export async function request(method, path, body) {
   if (!token) throw new Error('Set KV_TOKEN in the backend environment');
   const port = Number(process.env.KV_PORT || 4080);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid port');
+  if (typeof path !== 'string' || !path.startsWith('/v1/')) throw new Error('Expected a /v1/ API path');
   const response = await fetch('http://127.0.0.1:' + port + path, {
     method, redirect: 'error', signal: AbortSignal.timeout(5000),
     headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'},
