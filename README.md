@@ -8,7 +8,16 @@
 
 Use it for a local bookmark manager, a small attendance tracker, or a hands-on introduction to log-structured merge trees (LSM trees). The engine needs a C++17 compiler and no external database. One process owns a directory at a time.
 
-**Local HTTP preview** · [Connect a Node.js backend or try the PowerShell demo](docs/http-api.md). This optional source build is separate from the v1.1.0 CLI archives. [HTTP benchmark and Windows results](docs/http-api.md#benchmark-the-local-http-api).
+**Local HTTP preview** · [Connect a Node.js backend or try the PowerShell demo](docs/http-api.md). The HTTP server listens on 127.0.0.1 and requires a bearer token for database operations. [HTTP benchmark and Windows results](docs/http-api.md#benchmark-the-local-http-api).
+
+## Try the downloadable kit
+
+On [Releases](https://github.com/UMESH-042/kv-store/releases), look for a v1.2.0 or later kit with `kv-server`. The v1.1.0 archives contain only the CLI. If the kit is unavailable, follow the [HTTP source build](docs/http-api.md#windows-quick-start) or the CLI quick start below.
+
+1. Download the Windows x64 ZIP or Linux x64 tar.gz and matching `.sha256` file. [Verify the download](docs/maintainers.md#verify-a-download) and extract into a new writable folder.
+2. Open [START-HERE.txt](docs/START-HERE.txt) for CLI commands, local server startup, token handling and shutdown. Back up closed databases before upgrading.
+3. Try `node examples/shop.mjs` with Node 20+ in the server's launching terminal or import the [Postman collections](examples/postman). Use a trusted local machine. The token grants maintenance access.
+4. Open `benchmark.html` offline. Select **HTTP API** to compare GET and PUT throughput and latency with one, two or four clients.
 
 ## Quick start
 

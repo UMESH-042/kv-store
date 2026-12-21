@@ -1,0 +1,84 @@
+KV-Store | Windows and Linux x64 developer kit
+
+Extract the archive to a fresh writable directory. Open a terminal in that
+directory. Windows uses PowerShell. Linux uses Bash and compatible runtime
+libraries (release builds target Ubuntu 24.04 x64). No compiler required.
+
+1. Try the command line
+
+Windows
+  .\kv.exe data/cli put product:1 Laptop
+  .\kv.exe data/cli flush
+  .\kv.exe data/cli get product:1
+
+Linux
+  ./kv data/cli put product:1 Laptop
+  ./kv data/cli flush
+  ./kv data/cli get product:1
+
+Expect Laptop. Each command opens and closes the same database.
+
+2. Start the optional local JSON API
+
+Use a fresh terminal. Keep the API data separate from CLI data. The server
+owns data/api/http-json-v1. One token grants full access including maintenance.
+Use only on a trusted machine. Never forward this HTTP port or put the token
+in browser code, screenshots or source control.
+
+Windows
+  $server = .\start-server.ps1
+  Invoke-RestMethod http://127.0.0.1:4080/health
+
+If the downloaded script is blocked, inspect it first. Only if you trust the
+download and local policy allows it, use Unblock-File .\start-server.ps1
+and retry. Use -Port 4081 if 4080 is busy and adjust client URLs accordingly.
+
+Linux
+  export KV_PORT=4080
+  export KV_TOKEN="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+  ./kv-server data/api "$KV_PORT" &
+  server=$!
+
+Wait for the local URL, then run
+  curl -fsS http://127.0.0.1:4080/health
+
+Expect status ok. Leave the terminal open. After each new launch with a
+fresh token, update clients to use that token. Data survives token changes.
+
+3. Test a real client
+
+With Node.js 20+ in the same terminal
+  node examples/shop.mjs
+
+This writes a random demo key, checks its JSON value, deletes it and checks
+the resulting 404. Expect Shop API demo passed. No npm packages required.
+
+Postman desktop (optional)
+  Import both JSON files from examples/postman. Use a Postman Local Vault
+  secret named KV_TOKEN. Restrict it to http://127.0.0.1:4080 including the
+  scheme and port. Paste only the token. On Windows copy it with
+  Set-Clipboard -Value $env:KV_TOKEN
+  After pasting, overwrite the clipboard with Set-Clipboard -Value 'Cleared'.
+  On Linux use a trusted local clipboard tool, e.g. printf %s "$KV_TOKEN" | wl-copy
+  on Wayland with wl-clipboard installed. Clear with wl-copy --clear.
+
+  Send Connection requests in order (200, 401, 200). In Inventory start with
+  request 1 to generate a demo key. Continue only on 404. Send 2 through 7
+  in order (204, 200, 204, 200, 204, 404). Check Test Results after each.
+  Changing ports requires updating request URLs and the Vault restriction.
+
+4. Finish
+
+Close clients and wait for requests to complete before stopping the process.
+Windows
+  if ($server -and !$server.HasExited) { $server.Kill(); $server.WaitForExit() }
+  Remove-Item Env:KV_TOKEN, Env:KV_PORT
+
+Linux
+  kill "$server"
+  wait "$server"
+  unset KV_TOKEN KV_PORT
+
+Back up the entire closed database directory before replacing your kit.
+See docs/http-api.md for routes and limits, docs/user-guide.md for CLI usage.
+Open benchmark.html offline. Select HTTP API for the recorded Windows trials.

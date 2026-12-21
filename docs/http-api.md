@@ -2,7 +2,22 @@
 
 A single server opens one KVStore and shares it across requests. The Node.js client
 uses HTTP on the same computer. A request never starts a CLI process.
-This feature is built from source and is excluded from v1.1.0 release archives.
+For an extracted developer kit, follow `START-HERE.txt` at the archive root.
+The v1.1.0 CLI archives exclude the HTTP server. The build instructions below
+apply to a source checkout. In the kit, the binaries are at the archive root.
+
+### Postman desktop
+
+Import the two JSON files in `examples/postman`. In Local Vault add an enabled
+secret named `KV_TOKEN` with the current server token as its value. Use the
+exact allowed origin `http://127.0.0.1:4080`, including HTTP and the port.
+The requests reference `{{vault:KV_TOKEN}}`. Each new server token requires a
+Vault update. Leave the first two Connection requests on No Auth.
+
+Start with Connection, then send Inventory in numerical order. The first
+inventory request generates a fresh ID. Stop if its key already exists.
+The last request checks that the deleted key returns 404. No preloaded
+customer is required.
 
 ## Windows quick start
 

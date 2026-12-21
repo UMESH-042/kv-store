@@ -82,6 +82,20 @@ footer{font-size:13px;color:var(--muted);padding:4px 0}
   #export{padding:9px}
   h2{font-size:19px}
 }
+#views,#methods{display:flex;gap:5px}
+#views{margin-bottom:24px;border-bottom:1px solid #c4d4de}
+#views button{background:none;border:0;border-radius:0;color:var(--muted);border-bottom:3px solid transparent}
+#views [aria-pressed=true]{border-color:var(--green);color:var(--green)}
+#methods [aria-pressed=true]{background:#d6f5eb;border-color:var(--green);color:#005845}
+#http .track{height:17px}
+#http .fill{transition:width .25s}
+#http .lower{overflow:auto}
+#http .lower th,#http .lower td{width:auto;padding-right:10px;white-space:nowrap}
+#http .hint{margin-top:19px}
+#http footer{margin-top:15px}
+#http .barlabel{margin-top:19px}
+#http .barlabel:first-child{margin-top:14px}
+@media(max-width:570px){#views button{padding:9px;font-size:13px}#methods{width:100%}#methods button{flex:1}}
 </style>
 <body>
 <header>
@@ -100,6 +114,11 @@ footer{font-size:13px;color:var(--muted);padding:4px 0}
   </nav>
 </header>
 <main class="wrap">
+  <div id="views" role="group" aria-label="Benchmark dataset">
+    <button data-view="embedded">Embedded engine</button>
+    <button data-view="http">HTTP API</button>
+  </div>
+  <div id="embedded">
   <div class="kicker">Windows &nbsp; / &nbsp; 1,000,000 attendance records</div>
   <h1>Benchmark explorer</h1>
   <p>KV-Store and LevelDB 1.23 &nbsp;·&nbsp; 100 sessions of 10,000 trainees &nbsp;·&nbsp; One caller</p>
@@ -164,7 +183,70 @@ footer{font-size:13px;color:var(--muted);padding:4px 0}
     <p>Both builds used -O2 with a single caller. The reference was the classic-level variant. Compare only within each row. The controls and CSV export above cover Windows attendance data. The Linux traces and build notes are in docs/workloads.md in the repository.</p>
   </details>
   <footer>Attendance data recorded on Windows · MSYS2 UCRT64 g++ 16.2.0 · LevelDB 1.23 · Source in docs/windows-indexed-reads.csv</footer>
+  </div>
+  <div id="http" hidden>
+    <div class="kicker">Windows &nbsp; / &nbsp; 21,600 timed requests</div>
+    <h1>Local HTTP performance</h1>
+    <p>How does adding clients affect request rate and latency? Compare three trials per client count.</p>
+    <div class="controls">
+      <div id="methods" role="group" aria-label="HTTP method">
+        <button data-method="GET">GET · Read</button>
+        <button data-method="PUT">PUT · Write</button>
+      </div>
+      <label>Metric
+        <select id="measure">
+          <option value="requests_s">Throughput · requests/s</option>
+          <option value="p50_ms">p50 · median latency</option>
+          <option value="p95_ms">p95 · latency</option>
+          <option value="p99_ms">p99 · tail latency</option>
+        </select>
+      </label>
+    </div>
+    <div class="grid" aria-live="polite">
+      <section class="panel chart">
+        <div class="cap"><h2 id="httpTitle"></h2><span id="better"></span></div>
+        <div id="clientBars"></div>
+        <p class="hint" id="change"></p>
+      </section>
+      <section class="panel">
+        <div class="cap"><h2>Trial results</h2><span id="httpUnit" class="small"></span></div>
+        <table id="httpTrials" aria-label="Three trials for each client count"></table>
+        <p class="hint" id="httpScope"></p>
+      </section>
+    </div>
+    <section class="panel lower">
+      <h2 id="medTitle"></h2>
+      <table id="httpSummary" aria-label="Medians of trial statistics"></table>
+    </section>
+    <details><summary>How to interpret the measurements</summary>
+      <p>Each bar shows the middle of three trial results. For example, p99 is the median of three trial p99 values. Inspect the individual trials to see occasional spikes. CSV export includes all 18 HTTP trials.</p>
+      <p>Each Python client reused its connection and waited for a response before sending another request. Timing includes client work, JSON, authenticated loopback HTTP and storage. Read and write trials ran separately. This development build used GCC -O0 on the server target.</p>
+      <p>Embedded measurements use a different dataset and time direct storage calls. The HTTP trials cannot isolate transport overhead or predict remote traffic.</p>
+    </details>
+    <footer>Windows 11 · GCC 16.2 · Python 3.14.11 · Recorded data from docs/http-windows.csv</footer>
+  </div>
 </main>
+<script type="text/plain" id="httpCsv">
+method,clients,trial,requests,wall_ms,requests_s,p50_ms,p95_ms,p99_ms
+GET,1,1,2000,2272.958,879.91,0.8347,1.4334,14.6543
+GET,1,2,2000,2042.608,979.14,0.7789,1.2542,2.4979
+GET,1,3,2000,2304.172,867.99,0.8099,1.3099,17.9802
+GET,2,1,2000,1147.380,1743.10,0.8338,1.5865,10.7864
+GET,2,2,2000,1018.615,1963.45,0.8089,1.4931,2.5655
+GET,2,3,2000,1033.465,1935.24,0.8092,1.4585,2.2529
+GET,4,1,2000,824.945,2424.40,1.4514,2.9224,4.0293
+GET,4,2,2000,833.222,2400.32,1.4285,2.9535,4.3027
+GET,4,3,2000,860.189,2325.07,1.4678,2.9482,4.0385
+PUT,1,1,400,901.558,443.68,1.9129,2.6240,16.5490
+PUT,1,2,400,911.966,438.61,2.0280,2.6388,16.1835
+PUT,1,3,400,850.338,470.40,1.9011,2.5356,3.9412
+PUT,2,1,400,512.444,780.57,2.1724,2.9061,13.9100
+PUT,2,2,400,532.444,751.25,2.3725,3.4393,5.7964
+PUT,2,3,400,533.401,749.90,2.2170,2.9142,11.0941
+PUT,4,1,400,458.431,872.54,4.3584,5.6613,6.7722
+PUT,4,2,400,456.327,876.57,4.3923,5.7152,7.2393
+PUT,4,3,400,475.292,841.59,4.3779,6.5520,18.1321
+</script>
 <script type="text/plain" id="csv">
 run,engine,phase,trial,ops,wall_ms,ops_s,p50_us,p99_us
 baseline,kv,roster,1,100,329.39,303.59,3266.90,3630.30
@@ -333,10 +415,68 @@ for(const name of ['phases','metrics']) {
   };
 }
 el('run').onchange=render;
+const httpRaw = el('httpCsv').textContent.trim() + '\n';
+const [httpFields,...httpRows] = httpRaw.trim().split(/\r?\n/).map(row=>row.split(','));
+const httpData = httpRows.map(row=>Object.fromEntries(
+  httpFields.map((k,i)=>[k,i ? Number(row[i]) : row[i]])));
+let method='GET';
+function renderHttp(){
+  const field=el('measure').value;
+  const rate=field==='requests_s';
+  const unit=rate?'req/s':'ms';
+  const format=x=>fixed(x,rate?2:3);
+  const counts=[1,2,4];
+  const groups=counts.map(c=>httpData.filter(r=>r.method===method && r.clients===c));
+  const series=groups.map(g=>g.map(r=>r[field]));
+  const mids=series.map(median);
+  for(const b of el('methods').children) b.setAttribute('aria-pressed',b.dataset.method===method);
+  el('httpTitle').textContent=method+' · '+(rate?'Throughput':field.split('_')[0]+' latency');
+  el('better').textContent=rate?'Higher is better':'Lower is better';
+  el('httpUnit').textContent=unit;
+  el('clientBars').replaceChildren();
+  counts.forEach((n,i)=>{
+    const label=document.createElement('div');
+    label.className='barlabel';
+    const val=document.createElement('b');
+    val.textContent=format(mids[i])+' '+unit;
+    label.append(n===1?'1 client':n+' clients',val);
+    const track=document.createElement('div');
+    track.className='track';
+    const bar=document.createElement('div');
+    bar.className='fill';
+    bar.style.background=method==='GET'?'var(--mint)':'var(--sky)';
+    bar.style.width=(100*mids[i]/Math.max(...mids))+'%';
+    track.append(bar);
+    el('clientBars').append(label,track);
+  });
+  const delta=100*(mids[2]/mids[1]-1);
+  el('change').textContent='From 2 to 4 clients, '+(rate?'throughput':field.split('_')[0]+' latency')+
+    (delta>0?' rose ':' fell ')+fixed(Math.abs(delta),1)+'%.';
+  table('httpTrials',['Clients','Trial 1','Trial 2','Trial 3'],series.map((a,i)=>[counts[i],...a.map(format)]));
+  el('httpScope').textContent=method==='GET'?
+    '2,000 reads per trial across 256 products. Each response was checked during timing.':
+    '400 orders per trial. Each was read back after timing to verify its value.';
+  el('medTitle').textContent=method+' · Median across trials';
+  table('httpSummary',['Clients','Req/s','p50 (ms)','p95 (ms)','p99 (ms)'],
+    groups.map((g,i)=>[counts[i],...['requests_s','p50_ms','p95_ms','p99_ms'].map(
+      (k,j)=>fixed(median(g.map(r=>r[k])),j?3:2))]));
+}
+function switchView(id){
+  for(const b of el('views').children){
+    const active=b.dataset.view===id;
+    b.setAttribute('aria-pressed',active);
+    el(b.dataset.view).hidden=!active;
+  }
+  if(id==='http') renderHttp();
+}
+for(const b of el('views').children) b.onclick=()=>switchView(b.dataset.view);
+for(const b of el('methods').children) b.onclick=()=>{ method=b.dataset.method; renderHttp(); };
+el('measure').onchange=renderHttp;
+switchView(location.hash==='#http'?'http':'embedded');
 el('export').onclick=()=>{
   const link=document.createElement('a');
-  link.href=URL.createObjectURL(new Blob([raw],{type:'text/csv;charset=utf-8'}));
-  link.download='windows-indexed-reads.csv';
+  link.href=URL.createObjectURL(new Blob([el('http').hidden ? raw : httpRaw],{type:'text/csv;charset=utf-8'}));
+  link.download=el('http').hidden?'windows-indexed-reads.csv':'http-windows.csv';
   link.click();
   setTimeout(()=>URL.revokeObjectURL(link.href),1000);
 };

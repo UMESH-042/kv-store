@@ -1,4 +1,4 @@
-name: Draft CLI release
+name: Draft CLI and HTTP release
 on: workflow_dispatch
 permissions:
   contents: read
@@ -20,10 +20,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Configure release build
-        run: cmake -S . -B build/cli -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+        run: cmake -S . -B build/cli -DKVSTORE_HTTP=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
       - run: cmake --build build/cli --config Release --parallel 2
       - run: ctest --test-dir build/cli -C Release --output-on-failure
-      - name: Package and verify the extracted CLI
+      - name: Verify extracted CLI, HTTP server and client kit
         run: python tools/package_cli.py ${{ matrix.binary }} ${{ matrix.platform }}
       - uses: actions/upload-artifact@v6
         with:
@@ -51,5 +51,5 @@ jobs:
           sha256sum --check kv-store-linux-x64.tar.gz.sha256 kv-store-windows-x64.zip.sha256
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --draft --title "KV-Store $GITHUB_REF_NAME" \
-            --notes "Tested Windows and Linux x64 command-line builds from $GITHUB_SHA. Each archive includes a quick start, the offline benchmark explorer and the MIT license." \
+            --notes "Tested Windows and Linux x64 builds from $GITHUB_SHA. Extract the archive and open START-HERE.txt for the CLI and loopback HTTP server. Includes Node.js and Postman examples, licence notices and offline charts. Use a trusted local machine. Back up closed databases before upgrading." \
             kv-store-linux-x64.tar.gz kv-store-windows-x64.zip *.sha256
