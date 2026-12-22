@@ -109,7 +109,7 @@ tokens return 401. Invalid routes return 404. Storage exceptions return 500.
 
 Values are JSON stored inside DATA_ROOT/http-json-v1. Do not write raw CLI
 strings into that directory. Existing Shelf and CLI databases are separate.
-Four workers share a serialized engine. A sequence of requests is not atomic.
+Four workers share one engine. Reads can overlap. Write commits and compaction require exclusive access. A sequence of requests is not atomic.
 Scans materialize all matching records before checking the result count.
 Keep prefixes narrow. Compaction can block other requests. Measure HTTP
 performance separately from the in-process engine benchmarks.

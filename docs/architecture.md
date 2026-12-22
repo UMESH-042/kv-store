@@ -58,7 +58,7 @@ If a matching record is a deletion tombstone, the result is missing immediately.
 
 The Bloom filter uses about ten bits per physical record, including tombstones. All seven probes use the same group of up to 512 bits. Packed eight-byte prefixes accelerate the sparse index search. Full keys resolve ties. Each record adds a one-byte tag and a two-byte offset within its block.
 
-The default LRU cache holds up to 1 MiB of block payload and 4,096 entries. Hits refresh recency. Oversized blocks bypass it. Scans and compaction bypass the point cache, and replacing existing runs clears it. The configured cache budget excludes the indexes, Bloom filters and OS page cache.
+The default cache divides 1 MiB of block payload and 4,096 entries across 32 independently locked LRU lists. Hits refresh recency within a shard. Blocks larger than their shard budget bypass it. Scans and compaction bypass the point cache, and replacing existing runs clears it. The configured cache budget excludes the indexes, Bloom filters and OS page cache.
 
 ## On-disk format
 
@@ -105,7 +105,7 @@ The test process exits immediately without C++ stack unwinding and the parent op
 
 ## Trade-offs and known limits
 
-- A single process owns the database directory through an OS-level lock. The engine mutex serializes reads and commits. Writers queue under a separate mutex. Compaction blocks other operations.
+- A single process owns the database directory through an OS-level lock. Point reads and scans [share the engine lock](concurrent-reads.md). Writers queue under a separate mutex. Commits, flushes, compaction and read statistics snapshots take the engine lock exclusively.
 - WAL synchronization favors process-crash durability over write throughput. Concurrent writers can share a sync. A group can temporarily exceed the flush threshold.
 - File replacement and directory synchronization are separate concerns. Linux synchronizes the database directory after publication. Windows uses write-through replacement and has no portable directory fsync in this implementation. Power-loss behavior has not been established.
 - The manifest is authoritative, so unlisted files after an interrupted publication or failed cleanup are ignored. They can consume storage. External removal of the manifest or complete records cannot always be detected by checksums. Keep backups and never modify a live database directory.

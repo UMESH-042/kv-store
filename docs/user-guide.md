@@ -162,7 +162,7 @@ auto deleted = db.get("profile:7"); // std::nullopt
 | `flush()` and `compact()` | Publish pending changes or rewrite the entire store. These are synchronous operations. |
 | `stats()` and `write_stats()` | Return [read and write statistics](../include/kv_store.h) for the open instance. |
 
-Use one instance per database directory. Keep it alive while threads use it, then let it go out of scope to release the lock. Individual operations are serialized. Protect a sequence such as checking for an existing attendance entry and inserting it with application-level synchronization if multiple threads can perform it.
+Use one instance per database directory. Keep it alive while threads use it, then let it go out of scope to release the lock. Calls to `get()` and `scan()` can [run together](concurrent-reads.md). One scan sees a consistent view. Writes and compaction wait for active readers. Protect a sequence such as checking for an existing attendance entry and inserting it with application-level synchronization if multiple threads can perform it.
 
 Keys and values can each hold up to 16 MiB. For embedded zero bytes, supply a length, for example `std::string("a\0b", 3)`. Choose an encoding for your application objects. A JSON value is opaque to the database. Prefix scans operate on the key.
 

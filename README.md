@@ -181,7 +181,7 @@ The ranking changed with the workload. In a **separate Linux run** against the c
 
 ## Before using real data
 
-- One process owns each store. Threads share one instance and operations run under a mutex. Compaction blocks other calls.
+- One process owns each store. Threads can [read and scan concurrently](docs/concurrent-reads.md) on one instance. Writes, flushes and compaction require exclusive access.
 - Keys and values are binary strings up to 16 MiB each. Scans collect matching records in memory.
 - Batches apply writes atomically. A read followed by a write is two operations. There are no read-write transactions, replication or snapshots.
 - Tests cover selected process crashes. Power-loss durability remains unverified. Keep [backups of the closed database](docs/user-guide.md#back-up-and-restore).

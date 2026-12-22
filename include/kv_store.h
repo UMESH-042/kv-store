@@ -1,6 +1,8 @@
 #pragma once
 #include "memtable.h"
 #include <mutex>
+#include <shared_mutex>
+#include <atomic>
 #include <deque>
 #include <utility>
 #include <memory>
@@ -67,10 +69,17 @@ private:
     MemTable pending;
     struct Table;
     std::unique_ptr<BlockCache> cache;
-    ReadStats reads;
+    struct ReadSlot;
+    static constexpr size_t slot_count=32;
+    std::unique_ptr<ReadSlot[]> counters;
+    ReadSlot& reader_slot();
     WriteStats writes;
     std::vector<std::unique_ptr<Table>> tables; // oldest to newest
-    std::mutex mutex;
+    std::shared_mutex mutex;
+    std::mutex admission;
+    std::atomic<bool> draining{false};
+    std::shared_lock<std::shared_mutex> read_lock();
+    std::unique_lock<std::shared_mutex> exclusive_lock();
     void check();
     void release();
     struct Writer;
@@ -81,7 +90,7 @@ private:
     MemTable merged(const std::string&);
     void flush_pending();
     std::unique_ptr<Table> open_table(uint32_t id);
-    std::shared_ptr<const std::string> load_block(const Table&, size_t block, bool point_lookup);
+    std::shared_ptr<const std::string> load_block(const Table&, size_t block, ReadSlot* point);
     uint64_t stream_merge(int fd,size_t first);
     void publish(size_t first);
 };

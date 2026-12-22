@@ -6,14 +6,18 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - run: .\build.cmd
       - run: .\build\bench.exe build\ci-benchmark 128 512 64
       - run: .\build\attendance.exe build\ci-attendance 50 3 500
   linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - run: make all test
       - run: ./build/bench build/ci-benchmark 128 512 64
       - run: ./build/attendance build/ci-attendance 50 3 500
@@ -26,7 +30,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: cmake -S . -B build/ci -DCMAKE_BUILD_TYPE=Release
+      - run: cmake -S . -B build/ci -DCMAKE_BUILD_TYPE=Release -DKVSTORE_TEST_NO_MMAP=ON
       - run: cmake --build build/ci --config Release --parallel 2
       - run: ctest --test-dir build/ci -C Release --output-on-failure
   local-api:
