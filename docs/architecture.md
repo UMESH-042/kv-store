@@ -40,8 +40,8 @@ flowchart TD
 ## Walk through a write
 
 1. Serialize the key and value into a checksummed record. A null optional value encodes a deletion; an empty string is a live value.
-2. Acquire the store mutex. Append the record to the WAL and synchronize the file before changing the MemTable.
-3. Overwrite the key in the ordered MemTable. If the WAL reaches its configured size threshold, flush.
+2. Queue the encoded request. The FIFO leader takes the store mutex and appends a bounded group. It synchronizes the WAL once before changing memory. See [write batches](write-batches.md).
+3. Apply all operations in order to the MemTable. Check the flush threshold after the complete group.
 4. Write a sorted run to a temporary file. Sync and close it, then publish the run.
 5. Write, sync and replace the manifest. The manifest lists active runs by ascending generation.
 6. Truncate and synchronize the WAL. Close handles for replaced runs before attempting cleanup.
@@ -72,7 +72,9 @@ All integers in the record and manifest formats are little-endian.
 | Key and optional value | Variable |
 | FNV-1a payload checksum | 4 |
 
-The WAL and SSTables share the record format. Keys and values may contain binary bytes and may each be up to 16 MiB. SSTables are strictly sorted with unique keys per run. Logical 4 KiB blocks are computed from record boundaries while opening a run. Large records occupy their own block. The engine reads 256 KiB windows during reconstruction, rereading a boundary record from its start and allowing larger windows for oversized records. It validates order and checksums while rebuilding the sparse index, record offsets, hash tags and Bloom filter. The cache starts empty. Existing files require no migration.
+Single writes and SSTables share the record format above. A multi-operation WAL frame has a reserved key length of `0xffffffff`, a 32-bit body length, a checksum over those eight bytes, concatenated standard records and a checksum over the body. It uses the same byte order and checksums as ordinary records. Recovery drops an incomplete final frame as a unit. A complete frame with an invalid inner record or checksum fails opening. See [downgrade instructions](write-batches.md#compatibility) before using older binaries.
+
+Keys and values may contain binary bytes and may each be up to 16 MiB. SSTables are strictly sorted with unique keys per run. Logical 4 KiB blocks are computed from record boundaries while opening a run. Large records occupy their own block. The engine reads 256 KiB windows during reconstruction, rereading a boundary record from its start and allowing larger windows for oversized records. It validates order and checksums while rebuilding the sparse index, record offsets, hash tags and Bloom filter. The cache starts empty. Existing files require no migration.
 
 A table may hold a read-only file mapping. A cache miss copies a complete block from the mapping or uses the checked file-read fallback. The cache owns its copies and enforces the same byte limit. Mapping length is virtual address space. Resident pages depend on the OS. Never truncate or replace a live table externally. A fault on a mapped page can terminate the process, for example following a storage I/O failure. Define KVSTORE_NO_MMAP at compile time to use the checked read path exclusively.
 
@@ -90,10 +92,11 @@ For N records and R selected disk runs, the heap merge performs O(N log(R+1)) or
 
 ## Process crash matrix
 
-The test executable injects abrupt process exits at three publication boundaries. The production CLI and benchmark have the controls compiled out.
+The test executable injects abrupt process exits after the WAL sync and at three publication boundaries. The production CLI and benchmark have the controls compiled out.
 
 | Exit point | Manifest | WAL | Recovery behavior |
 |---|---|---|---|
+| Batch synced before MemTable update | Previous runs | Complete batch | Replay the complete batch |
 | New SSTable published | Previous runs | Intact | Ignore unlisted run and replay log |
 | New manifest published | New active runs | Intact | Replay absolute puts/deletes idempotently |
 | WAL reset, before old-file cleanup | New active runs | Empty | Read from published runs |
@@ -102,8 +105,8 @@ The test process exits immediately without C++ stack unwinding and the parent op
 
 ## Trade-offs and known limits
 
-- A single process owns the database directory through an OS-level lock. A single mutex serializes operations. Compaction blocks other operations.
-- WAL synchronization favors process-crash durability over write throughput. Batching or group commit would improve write performance but requires a durability contract.
+- A single process owns the database directory through an OS-level lock. The engine mutex serializes reads and commits. Writers queue under a separate mutex. Compaction blocks other operations.
+- WAL synchronization favors process-crash durability over write throughput. Concurrent writers can share a sync. A group can temporarily exceed the flush threshold.
 - File replacement and directory synchronization are separate concerns. Linux synchronizes the database directory after publication. Windows uses write-through replacement and has no portable directory fsync in this implementation. Power-loss behavior has not been established.
 - The manifest is authoritative, so unlisted files after an interrupted publication or failed cleanup are ignored. They can consume storage. External removal of the manifest or complete records cannot always be detected by checksums. Keep backups and never modify a live database directory.
 - All sparse indexes and filters are rebuilt by scanning SSTables on open. Persisted metadata would improve startup cost. The block cache has a payload budget and entry cap; the indexes and result of a full scan are separate allocations.

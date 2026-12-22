@@ -156,6 +156,7 @@ auto deleted = db.get("profile:7"); // std::nullopt
 |---|---|
 | `KVStore(directory, flush_bytes, cache_bytes)` | Both optional sizes default to 1 MiB. The first controls when WAL size triggers a flush. The second limits cached block payload. Zero cache bytes disables caching. |
 | `put(key, value)` and `erase(key)` | Synchronously append a replacement or deletion to the log. Both return `void`. |
+| `write(batch)` | Apply [ordered puts and deletions](write-batches.md) as one atomic change. Flush before downgrading to an older executable. |
 | `get(key)` | Returns `std::optional<std::string>`. Check for a value before dereferencing. |
 | `scan(prefix)` | Returns an ordered `std::map<std::string, Value>` containing live results. An omitted prefix scans everything. Budget RAM for the whole result. |
 | `flush()` and `compact()` | Publish pending changes or rewrite the entire store. These are synchronous operations. |

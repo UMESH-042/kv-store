@@ -82,6 +82,18 @@ int main() {
 
 **Using CMake?** Add the repository with `add_subdirectory` and link `KVStore::kvstore`. The [build guide](docs/building.md) includes a parent project and instructions for CTest.
 
+### Write related keys together
+
+The C++ API supports [write batches and group commit](docs/write-batches.md). Existing `put` and `erase` calls remain synchronous. Multiple waiting writers can share a log sync.
+
+~~~cpp
+WriteBatch batch;
+batch.put("order:42", "paid").erase("pending:42");
+db.write(batch);
+~~~
+
+Back up closed databases before upgrading. A multi-operation batch uses a new WAL format. [Flush before downgrading](docs/write-batches.md#compatibility).
+
 ## Command reference
 
 Run `kv DIRECTORY COMMAND`. Use `.\build\kv.exe` on Windows or `./build/kv` on Linux in place of `kv`.
@@ -171,7 +183,7 @@ The ranking changed with the workload. In a **separate Linux run** against the c
 
 - One process owns each store. Threads share one instance and operations run under a mutex. Compaction blocks other calls.
 - Keys and values are binary strings up to 16 MiB each. Scans collect matching records in memory.
-- There are no multi-key transactions, replication or snapshots. A read followed by a write is two operations.
+- Batches apply writes atomically. A read followed by a write is two operations. There are no read-write transactions, replication or snapshots.
 - Tests cover selected process crashes. Power-loss durability remains unverified. Keep [backups of the closed database](docs/user-guide.md#back-up-and-restore).
 
 [Setup and troubleshooting](docs/user-guide.md) · [Cache and write amplification](docs/benchmark-results.md) · [Attendance workload](docs/attendance.md) · [Original LevelDB study](docs/leveldb-comparison.md)

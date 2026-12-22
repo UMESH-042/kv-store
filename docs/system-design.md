@@ -12,7 +12,7 @@ A desktop application needs to look up one object, list related objects in key o
 | Attendance | `att:000042:000007` | `present` | Scan one session or read one trainee in it | A trainee's complete history spans sessions |
 | Local sessions | `session:86bf` | Encoded state | Look up a session ID | The application must implement expiry |
 
-A second index such as `trainee:000007:000042` could support another access pattern. A crash between the primary and secondary writes can leave the two inconsistent. Keep one authoritative record and rebuild derived data when consistency matters. Atomic multi-key updates are outside the current API.
+A second index such as `trainee:000007:000042` could support another access pattern. Use one [write batch](write-batches.md) to change both keys together. Separate writes can leave the two inconsistent after a crash. Coordinate concurrent read-modify-write sequences at the application layer.
 
 ## Data flow
 
@@ -43,8 +43,8 @@ A later deletion writes a marker. A read must stop on that marker. A partial mer
 
 | Design choice | Benefit | Cost and limit |
 |---|---|---|
-| Synchronous WAL per mutation | Recover acknowledged writes across tested process exits | Sync latency affects check-ins. A failed call can still have reached disk. |
-| One mutex per instance | Simple ordering for calls sharing the instance | Concurrent callers wait for scans and compaction. A get followed by a put can race. |
+| Synchronous WAL per writer group | Recover acknowledged writes across tested process exits | Sync latency affects check-ins. A failed call can still have reached disk. |
+| One engine mutex plus a FIFO writer queue | Simple ordering for calls sharing the instance | Concurrent callers wait for scans and compaction. A get followed by a put can race. |
 | Immutable runs with a manifest | Replace a set of files in a defined order | Merging needs temporary space for the output alongside the inputs. |
 | Rebuild filters and indexes at open | Validate all sorted records and keep the format simple | Startup grows with stored bytes. Reuse an open handle. |
 | Bloom filters and record tags | Reject many absent keys and reduce decodes | Extra RAM and false positives. Full key comparison remains necessary. |
