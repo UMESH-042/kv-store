@@ -44,7 +44,7 @@ A later deletion writes a marker. A read must stop on that marker. A partial mer
 | Design choice | Benefit | Cost and limit |
 |---|---|---|
 | Synchronous WAL per writer group | Recover acknowledged writes across tested process exits | Sync latency affects check-ins. A failed call can still have reached disk. |
-| One engine mutex plus a FIFO writer queue | Simple ordering for calls sharing the instance | Concurrent callers wait for scans and compaction. A get followed by a put can race. |
+| [Shared reads](concurrent-reads.md) plus a FIFO writer queue | Reads can overlap. A scan sees a consistent state. | Long scans delay writers. Compaction blocks readers. A get followed by a put can race. |
 | Immutable runs with a manifest | Replace a set of files in a defined order | Merging needs temporary space for the output alongside the inputs. |
 | Rebuild filters and indexes at open | Validate all sorted records and keep the format simple | Startup grows with stored bytes. Reuse an open handle. |
 | Bloom filters and record tags | Reject many absent keys and reduce decodes | Extra RAM and false positives. Full key comparison remains necessary. |

@@ -25,7 +25,9 @@ jobs:
     env:
       ENGINE: ${{ inputs.engine }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Install reference database and compile the optional benchmark
         run: |
           case "$ENGINE" in
