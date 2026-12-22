@@ -11,13 +11,25 @@
 #include <queue>
 #include <limits>
 #include <cstdlib>
+#include <array>
+#include <condition_variable>
+#include <exception>
+#ifdef KVSTORE_TEST_FAILPOINTS
+#include <chrono>
+#endif
 
 namespace {
 using std::string;
 constexpr unsigned max_field = 16 * 1024 * 1024;
+constexpr uint32_t batch_marker = UINT32_MAX; // Impossible legacy key length.
+constexpr size_t max_batch_bytes = 64 * 1024 * 1024;
+constexpr size_t max_batch_ops = 65536;
+constexpr size_t group_bytes = 1024 * 1024;
+constexpr size_t group_requests = 64;
 
 #ifdef KVSTORE_TEST_FAILPOINTS
 const char* crash_point=nullptr;
+size_t test_waiters=0;
 void crash_after(const char* stage) {
     if (crash_point && std::string_view(crash_point)==stage) std::_Exit(86);
 }
@@ -102,14 +114,45 @@ Record parse_body(const Header& h,std::string_view body,int64_t pos) {
     return {string(body.substr(0,h.key_len)),std::move(value),pos+16+int64_t(h.body_len())};
 }
 
-Record decode(int fd,int64_t pos) {
-    auto h=parse_header(read_at(fd,pos,12));
-    return parse_body(h,read_at(fd,pos+12,h.body_len()+4),pos);
-}
-
 Record decode_block(std::string_view bytes,size_t pos) {
     auto h=parse_header(bytes.substr(pos,12));
     return parse_body(h,bytes.substr(pos+12,h.body_len()+4),int64_t(pos));
+}
+
+// Only incomplete outer frames may be truncated. A malformed inner record
+// inside a complete frame is corruption, even if it reports a short read.
+int64_t replay_one(int fd, int64_t pos, int64_t end, MemTable& pending) {
+    const auto header=read_at(fd,pos,12);
+    if (header.size()!=12) throw std::underflow_error("incomplete WAL header");
+    if (unpack(header,0)!=batch_marker) {
+        const auto h=parse_header(header);
+        auto r=parse_body(h,read_at(fd,pos+12,h.body_len()+4),pos);
+        pending[std::move(r.key)]=std::move(r.value);
+        return r.next;
+    }
+    const size_t size=unpack(header,4);
+    if (checksum(std::string_view(header).substr(0,8))!=unpack(header,8) ||
+        size<32 || size>max_batch_bytes)
+        throw std::runtime_error("bad batch header");
+    if (end-pos<static_cast<int64_t>(size+16))
+        throw std::underflow_error("incomplete WAL batch");
+    const auto frame=read_at(fd,pos+12,size+4);
+    if (frame.size()!=size+4) throw std::runtime_error("short batch read");
+    const auto body=std::string_view(frame).substr(0,size);
+    if (checksum(body)!=unpack(frame,size)) throw std::runtime_error("bad batch checksum");
+    size_t count=0;
+    try {
+        for (size_t offset=0;offset<size;) {
+            if (++count>max_batch_ops) throw std::runtime_error("too many batch entries");
+            auto r=decode_block(body,offset);
+            pending[std::move(r.key)]=std::move(r.value);
+            offset=static_cast<size_t>(r.next);
+        }
+    } catch (const std::underflow_error&) {
+        throw std::runtime_error("malformed batch entry");
+    }
+    if (count<2) throw std::runtime_error("invalid batch count");
+    return pos+static_cast<int64_t>(size+16);
 }
 
 constexpr size_t block_target=4096;
@@ -189,6 +232,7 @@ void write_manifest(const string& dir,const std::vector<uint32_t>& ids) {
 }
 
 #ifdef KVSTORE_TEST_FAILPOINTS
+void kv_test_group_size(size_t n) { test_waiters=n; }
 void kv_test_crash_at(const char* stage) { crash_point=stage; }
 #endif
 
@@ -347,9 +391,7 @@ KVStore::KVStore(string directory, size_t flush_bytes,size_t cache_bytes)
         auto end=files::end(log_fd);
         for (int64_t p=0; p<end;) {
             try {
-                auto r = decode(log_fd,p);
-                pending[r.key] = r.value;
-                p = r.next;
+                p=replay_one(log_fd,p,end,pending);
             } catch (const std::underflow_error&) {
                 files::truncate(log_fd,p);
                 files::sync(log_fd);
@@ -368,19 +410,113 @@ void KVStore::check() {
     if (failed) throw std::runtime_error("I/O failure, reopen store");
 }
 
-void KVStore::put(const string& k,const string& v) { update(k,v); }
-void KVStore::erase(const string& k) { update(k,std::nullopt); }
-void KVStore::update(const string& k,const Value& v) {
-    auto bytes = encode(k,v);
+// The submitting thread owns the request and operation storage until it
+// observes completion under queue_mutex. Only the FIFO head performs I/O.
+struct KVStore::Writer {
+    const WriteBatch::Operation* ops;
+    size_t count;
+    string bytes;
+    uint64_t payload=0;
+    std::condition_variable ready;
+    bool done=false;
+    std::exception_ptr error;
+
+    Writer(const WriteBatch::Operation* entries, size_t n) : ops(entries), count(n) {
+        if (n>max_batch_ops) throw std::length_error("batch exceeds 65536 operations");
+        size_t size=0;
+        for (size_t i=0;i<n;++i) {
+            const auto& [key,value]=ops[i];
+            if (key.size()>max_field || (value && value->size()>max_field))
+                throw std::length_error("field exceeds 16 MiB");
+            size+=16+key.size()+(value ? value->size() : 0);
+            if (size>max_batch_bytes) throw std::length_error("batch exceeds 64 MiB");
+        }
+        payload=size-16*n;
+        if (n==1) {
+            bytes=encode(ops[0].first,ops[0].second);
+            return;
+        }
+        bytes=pack(batch_marker)+pack(static_cast<uint32_t>(size));
+        bytes.reserve(size+16);
+        bytes+=pack(checksum(bytes));
+        for (size_t i=0;i<n;++i) bytes+=encode(ops[i].first,ops[i].second);
+        bytes+=pack(checksum(std::string_view(bytes).substr(12)));
+    }
+};
+
+void KVStore::put(const string& k,const string& v) {
+    const WriteBatch::Operation op(k,v);
+    submit(&op,1);
+}
+void KVStore::erase(const string& k) {
+    const WriteBatch::Operation op(k,std::nullopt);
+    submit(&op,1);
+}
+void KVStore::write(const WriteBatch& batch) {
+    if (!batch.ops.empty()) submit(batch.ops.data(),batch.ops.size());
+}
+
+void KVStore::submit(const WriteBatch::Operation* ops,size_t count) {
+    Writer self(ops,count); // Validate and serialize before joining the queue.
+    std::unique_lock lock(queue_mutex);
+    writers.push_back(&self);
+#ifdef KVSTORE_TEST_FAILPOINTS
+    if (test_waiters) writers.front()->ready.notify_one();
+#endif
+    self.ready.wait(lock,[&]{return self.done || writers.front()==&self;});
+    if (!self.done) {
+#ifdef KVSTORE_TEST_FAILPOINTS
+        if (test_waiters) self.ready.wait_for(lock,std::chrono::seconds(3),
+            [&]{return writers.size()>=test_waiters;});
+#endif
+        // Take a bounded FIFO prefix without delaying an uncontended writer.
+        // Copy pointers, never queue iterators, across the unlocked interval.
+        std::array<Writer*,group_requests> group;
+        size_t n=0,total=0;
+        for (Writer* w:writers) {
+            if (n==group.size() || (n && total+w->bytes.size()>group_bytes)) break;
+            group[n++]=w;
+            total+=w->bytes.size();
+        }
+        lock.unlock();
+        std::exception_ptr error;
+        try { commit_group(group.data(),n); }
+        catch (...) { error=std::current_exception(); }
+        lock.lock();
+        for (size_t i=0;i<n;++i) {
+            writers.pop_front();
+            group[i]->error=error;
+            group[i]->done=true;
+            if (i) group[i]->ready.notify_one();
+        }
+        if (!writers.empty()) writers.front()->ready.notify_one();
+    }
+    if (self.error) std::rethrow_exception(self.error);
+}
+
+void KVStore::commit_group(Writer* const* group,size_t count) {
     std::lock_guard guard(mutex);
     check();
     try {
         files::end(log_fd);
-        append(log_fd,bytes);
+        for (size_t i=0;i<count;++i) append(log_fd,group[i]->bytes);
+#ifdef KVSTORE_TEST_FAILPOINTS
+        if (crash_point && std::string_view(crash_point)=="sync_error")
+            throw std::runtime_error("injected WAL sync failure");
+#endif
         files::sync(log_fd);
-        writes.wal_bytes+=bytes.size();
-        writes.payload_bytes+=k.size()+(v ? v->size() : 0);
-        pending[k] = v;
+        crash_after("wal_synced");
+        ++writes.wal_syncs;
+        writes.write_requests+=count;
+        writes.max_group_requests=std::max<uint64_t>(writes.max_group_requests,count);
+        for (size_t i=0;i<count;++i) {
+            const auto& w=*group[i];
+            writes.wal_bytes+=w.bytes.size();
+            writes.payload_bytes+=w.payload;
+            writes.operations+=w.count;
+            for (size_t j=0;j<w.count;++j)
+                pending[w.ops[j].first]=w.ops[j].second;
+        }
         if (size_t(files::end(log_fd))>=limit) flush_pending();
     } catch (...) { failed=true; throw; }
 }

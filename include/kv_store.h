@@ -1,6 +1,8 @@
 #pragma once
 #include "memtable.h"
 #include <mutex>
+#include <deque>
+#include <utility>
 #include <memory>
 #include <vector>
 #include <cstdint>
@@ -18,6 +20,26 @@ struct WriteStats {
     uint64_t wal_bytes=0, payload_bytes=0, sstable_bytes=0, manifest_bytes=0;
     uint64_t flushes=0, compactions=0, merged_runs=0;
     uint64_t active_sstable_bytes=0;
+    // Successful WAL appends only. Excludes recovery and log resets.
+    uint64_t operations=0, write_requests=0, wal_syncs=0, max_group_requests=0;
+};
+
+// Owns its keys and values. Keep the batch immutable while write() is running.
+class WriteBatch {
+    friend class KVStore;
+    using Operation = std::pair<std::string, Value>;
+    std::vector<Operation> ops;
+public:
+    WriteBatch& put(std::string key, std::string value) {
+        ops.emplace_back(std::move(key), std::move(value));
+        return *this;
+    }
+    WriteBatch& erase(std::string key) {
+        ops.emplace_back(std::move(key), std::nullopt);
+        return *this;
+    }
+    void clear() { ops.clear(); }
+    size_t size() const { return ops.size(); }
 };
 
 class BlockCache;
@@ -28,6 +50,8 @@ public:
     ~KVStore();
     void put(const std::string& key, const std::string& value);
     void erase(const std::string& key);
+    // Atomic visibility and process-crash recovery for an ordered set of changes.
+    void write(const WriteBatch& batch);
     Value get(const std::string& key);
     void flush();
     void compact();
@@ -49,7 +73,11 @@ private:
     std::mutex mutex;
     void check();
     void release();
-    void update(const std::string&, const Value&);
+    struct Writer;
+    std::mutex queue_mutex;
+    std::deque<Writer*> writers;
+    void submit(const WriteBatch::Operation* ops, size_t count);
+    void commit_group(Writer* const* group, size_t count);
     MemTable merged(const std::string&);
     void flush_pending();
     std::unique_ptr<Table> open_table(uint32_t id);

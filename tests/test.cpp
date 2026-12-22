@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <thread>
 #include <iostream>
@@ -317,11 +318,170 @@ void test_streaming_partial_compaction(const fs::path& root) {
     }
 }
 
+void test_batches(const fs::path& root) {
+    const auto path=root/"batches", wal=path/"wal.log";
+    const auto dir=path.string();
+    const string binary("a\0b",3);
+    WriteBatch batch;
+    batch.put("left","first").erase("old").put(binary,"").put("left","last")
+         .put("right",binary).erase("absent");
+    size_t prefix=0;
+    MemTable expected;
+    {
+        KVStore db(dir);
+        db.write(WriteBatch{});
+        require(db.write_stats().wal_syncs==0);
+        db.put("old","preserve");
+        prefix=static_cast<size_t>(db.write_stats().wal_bytes);
+        require(prefix==16+3+8); // single writes keep the old log format
+        db.write(batch);
+        const auto stats=db.write_stats();
+        require(stats.write_requests==2 && stats.operations==7 && stats.wal_syncs==2);
+        require(stats.payload_bytes==11+9+3+3+8+8+6);
+        require(db.get("left")=="last" && !db.get("old") && db.get(binary)=="");
+        require(db.get("right")==binary && !db.get("absent"));
+        expected=db.scan();
+        WriteBatch invalid;
+        invalid.put("bad","kept out").erase(string(16*1024*1024+1,'x'));
+        bool rejected=false;
+        try { db.write(invalid); } catch (const length_error&) { rejected=true; }
+        require(rejected && db.scan()==expected && db.write_stats().wal_bytes==stats.wal_bytes);
+        invalid.clear();
+        for (size_t i=0;i<65537;++i) invalid.erase("x");
+        rejected=false;
+        try { db.write(invalid); } catch (const length_error&) { rejected=true; }
+        require(rejected && db.write_stats().wal_syncs==2);
+    }
+    string bytes;
+    {
+        ifstream file(wal,ios::binary);
+        bytes.assign(istreambuf_iterator<char>(file),istreambuf_iterator<char>());
+    }
+    require(bytes.size()>prefix+16);
+    auto replace_log=[&](const string& data) {
+        ofstream out(wal,ios::binary|ios::trunc);
+        out.write(data.data(),static_cast<streamsize>(data.size()));
+        out.close();
+        require(bool(out));
+    };
+    // Every incomplete prefix must leave the preceding record intact.
+    for (size_t cut=prefix;cut<bytes.size();++cut) {
+        replace_log(bytes.substr(0,cut));
+        KVStore db(dir);
+        require(db.scan().size()==1 && db.get("old")=="preserve");
+        require(fs::file_size(wal)==prefix);
+    }
+    for (auto i:{prefix,prefix+5,prefix+13,bytes.size()-1}) {
+        auto corrupt=bytes;
+        corrupt[i]^=1;
+        replace_log(corrupt);
+        bool rejected=false;
+        try { KVStore db(dir); } catch (const runtime_error&) { rejected=true; }
+        require(rejected && fs::file_size(wal)==bytes.size());
+    }
+    replace_log(bytes);
+    {
+        KVStore db(dir);
+        require(db.scan()==expected);
+        db.put("after","legacy");
+    }
+    {
+        KVStore db(dir,1);
+        require(db.get("after")=="legacy");
+        db.write(batch);
+        require(db.write_stats().flushes==1 && db.write_stats().wal_syncs==1);
+        db.compact();
+    }
+    {
+        KVStore db(dir);
+        expected["after"]="legacy";
+        require(db.scan()==expected);
+    }
+    cout<<"Batch replay, validation and "<<bytes.size()-prefix<<" WAL cut points passed\n";
+}
+
+void test_batch_visibility(const fs::path& root) {
+    const auto dir=(root/"visibility").string();
+    {
+        KVStore db(dir,512);
+        db.write(WriteBatch{}.put("x","0").put("y","0"));
+        exception_ptr error;
+        thread writer([&]{
+            try {
+                for (int i=1;i<=100;++i)
+                    db.write(WriteBatch{}.put("x",to_string(i)).put("y",to_string(i)));
+            } catch (...) { error=current_exception(); }
+        });
+        bool consistent=true;
+        for (int i=0;i<200;++i) {
+            const auto view=db.scan();
+            consistent=consistent && view.at("x")==view.at("y");
+            if (i%40==0) db.flush();
+            this_thread::yield();
+        }
+        writer.join();
+        if (error) rethrow_exception(error);
+        require(consistent);
+    }
+    KVStore db(dir);
+    require(db.get("x")=="100" && db.get("y")=="100");
+}
+
 #ifdef KVSTORE_TEST_FAILPOINTS
 void kv_test_crash_at(const char* stage);
+void kv_test_group_size(size_t n);
+
+void test_group_commit(const fs::path& root) {
+    for (bool inject:{false,true}) {
+        const auto dir=(root/(inject ? "group-failure" : "group-success")).string();
+        {
+            KVStore db(dir);
+            vector<thread> threads;
+            vector<exception_ptr> errors(4);
+            kv_test_group_size(4); // deterministic coalescing, only in test builds
+            if (inject) kv_test_crash_at("sync_error");
+            for (int i=0;i<4;++i) threads.emplace_back([&,i]{
+                try {
+                    const auto k=to_string(i);
+                    if (i%2) db.put(k,k);
+                    else db.write(WriteBatch{}.put(k,k).put("extra"+k,""));
+                } catch (...) { errors[i]=current_exception(); }
+            });
+            for (auto& t:threads) t.join();
+            kv_test_group_size(0);
+            kv_test_crash_at(nullptr);
+            for (const auto& e:errors) {
+                require(bool(e)==inject);
+                if (e) {
+                    try { rethrow_exception(e); }
+                    catch (const runtime_error& err) {
+                        require(string(err.what())=="injected WAL sync failure");
+                    }
+                }
+            }
+            if (inject) {
+                bool refused=false;
+                try { db.put("later","bad"); } catch (const runtime_error&) { refused=true; }
+                require(refused);
+            } else {
+                auto s=db.write_stats();
+                require(s.operations==6 && s.write_requests==4);
+                require(s.wal_syncs==1 && s.max_group_requests==4);
+            }
+        }
+        KVStore reopened(dir);
+        require(!reopened.get("later"));
+        if (!inject) {
+            require(reopened.scan().size()==6);
+            for (int i=0;i<4;++i) require(reopened.get(to_string(i))==to_string(i));
+        }
+    }
+    cout<<"Shared sync and group error propagation passed\n";
+}
+
 
 void test_publication_crashes(const fs::path& root,const string& program) {
-    for (const string stage:{"run_published","manifest_published","wal_reset"}) {
+    for (const string stage:{"run_published","manifest_published","wal_reset","wal_synced"}) {
         auto path=root/stage;
         auto dir=path.string();
         MemTable expected;
@@ -332,10 +492,12 @@ void test_publication_crashes(const fs::path& root,const string& program) {
             db.flush();
             db.put("updated","old");
             db.flush();
-            db.erase("deleted");
-            db.put("updated","new");
-            db.put("fresh","");
             expected=db.scan();
+            expected.erase("deleted");
+            expected["updated"]="new";
+            expected["fresh"]="";
+            if (stage!="wal_synced")
+                db.write(WriteBatch{}.erase("deleted").put("updated","new").put("fresh",""));
         }
 #ifdef _WIN32
         string quoted="\""+dir+"\"";
@@ -355,7 +517,7 @@ void test_publication_crashes(const fs::path& root,const string& program) {
         require((fs::file_size(path/"wal.log")==0)==(stage=="wal_reset"));
         {
             KVStore db(dir);
-            require(db.stats().runs==(stage=="run_published" ? 2 : 1));
+            require(db.stats().runs==((stage=="run_published" || stage=="wal_synced") ? 2 : 1));
             require(db.scan()==expected);
             require(!db.get("deleted") && db.get("updated")=="new" && db.get("fresh")=="");
             db.compact();
@@ -374,7 +536,9 @@ int main(int argc,char** argv) try {
     if (argc==4 && string(argv[1])=="--publication-crash") {
         KVStore db(argv[2]);
         kv_test_crash_at(argv[3]);
-        db.compact();
+        if (string(argv[3])=="wal_synced")
+            db.write(WriteBatch{}.erase("deleted").put("updated","new").put("fresh",""));
+        else db.compact();
         return 87; // The parent expects exit code 86 from the failpoint.
     }
 #endif
@@ -457,11 +621,14 @@ int main(int argc,char** argv) try {
     bool rejected=false;
     try { KVStore db(dir); } catch (const runtime_error&) { rejected=true; }
     require(rejected);
+    test_batches(path);
+    test_batch_visibility(path);
     test_multiple_runs(path);
     test_read_path(path);
     test_lookup_index(path);
     test_streaming_partial_compaction(path);
 #ifdef KVSTORE_TEST_FAILPOINTS
+    test_group_commit(path);
     test_publication_crashes(path,fs::absolute(argv[0]).string());
 #endif
     fs::remove_all(dir);
