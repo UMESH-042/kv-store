@@ -7,9 +7,12 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <random>
+#include <utility>
 #include <stdexcept>
 #include <vector>
 
@@ -83,7 +86,7 @@ void seed(Store& db,const Fixture& f) {
 }
 template<class Store>
 void measure(Store& db,const string& engine,const Profile& p,const Fixture& f,
-             const std::vector<Op>& trace,int trial) {
+             const std::vector<Op>& trace,int trial,std::vector<double>* samples=nullptr) {
     std::vector<double> latency;
     latency.reserve(trace.size());
     const auto begin=Clock::now();
@@ -99,6 +102,7 @@ void measure(Store& db,const string& engine,const Profile& p,const Fixture& f,
             throw std::runtime_error(engine+" unexpected read in "+p.name);
     }
     auto seconds=std::chrono::duration<double>(Clock::now()-begin).count();
+    if(samples) *samples=latency; // Outside the timer, before sorting.
     std::sort(latency.begin(),latency.end());
     const size_t n=latency.size();
     std::cout<<p.name<<','<<engine<<','<<trial+1<<','<<p.keys<<','<<p.bytes<<','<<n<<','
@@ -116,9 +120,23 @@ void verify(Store& db,const Fixture& f) {
     }
     require(rows.size()==count,"Unexpected extra keys after reopen");
 }
+// The comparison workflow builds this driver against older headers too.
+// Detect the complete counter API at compile time.
+struct Counts { uint64_t operations, requests, syncs; };
+template<class Store>
+auto counters(Store& db,int) -> decltype(db.write_stats().wal_syncs,std::optional<Counts>{}) {
+    const auto s=db.write_stats();
+    return Counts{s.operations,s.write_requests,s.wal_syncs};
+}
+template<class Store>
+std::optional<Counts> counters(Store&,long) { return std::nullopt; }
+
 void run(const fs::path& root, Profile p, bool smoke) {
     if(smoke) {p.keys=128; p.operations=200;}
     Fixture f(p);
+    const bool inventory=p.name=="inventory";
+    std::vector<std::vector<double>> samples(4);
+    std::vector<std::vector<Op>> traces(4);
     const auto path=(root/p.name).string();
     {
         KVStore db(path,flush_bytes,cache_bytes);
@@ -134,14 +152,23 @@ void run(const fs::path& root, Profile p, bool smoke) {
         paired::Reference ref(path+"-leveldb",false);
 #endif
         for(int t=0;t<4;++t) {
-            const auto trace=f.trace(p,t);
+            auto trace=f.trace(p,t);
 #ifdef KV_WITH_LEVELDB
             if(t%2) measure(ref,"leveldb",p,f,trace,t);
 #endif
-            measure(db,"kv",p,f,trace,t);
+            const auto before=counters(db,0);
+            measure(db,"kv",p,f,trace,t,inventory ? &samples[t] : nullptr);
+            const auto after=counters(db,0);
+            // There is one client and each mutation is a separate request.
+            const uint64_t expected=inventory ? trace.size()*3/10 : 0;
+            if(before) require(after->operations-before->operations==expected &&
+                               after->requests-before->requests==expected &&
+                               after->syncs-before->syncs==expected,
+                               "Unexpected serial WAL counts in "+p.name);
 #ifdef KV_WITH_LEVELDB
             if(!(t%2)) measure(ref,"leveldb",p,f,trace,t);
 #endif
+            if(inventory) traces[t]=std::move(trace);
         }
     }
     KVStore db(path,flush_bytes,cache_bytes);
@@ -150,6 +177,20 @@ void run(const fs::path& root, Profile p, bool smoke) {
     paired::Reference ref(path+"-leveldb",false);
     verify(ref,f);
 #endif
+    // Preserve the existing stdout format. Export individual KV calls only
+    // after the timers and reopen verification have finished.
+    if(inventory) {
+        std::ofstream detail;
+        detail.exceptions(std::ios::failbit | std::ios::badbit);
+        detail.open(root/"inventory-latency.csv");
+        detail<<std::fixed<<std::setprecision(3)<<"trial,operation,kind,op_us\n";
+        for(size_t t=0;t<traces.size();++t) {
+            require(samples[t].size()==traces[t].size(),"Missing inventory samples");
+            for(size_t i=0;i<traces[t].size();++i)
+                detail<<t+1<<','<<i+1<<','<<traces[t][i].kind<<','<<samples[t][i]<<'\n';
+        }
+        detail.close();
+    }
 }
 } // namespace
 

@@ -50,7 +50,7 @@ inline void truncate(int fd,int64_t length) {
     auto err=_chsize_s(fd,length);
     if (err) throw std::system_error(err,std::generic_category());
 }
-// The store mutex serializes seek/read pairs.
+// Shared table handles need external serialization of the seek/read pair.
 inline int64_t read(int fd,char* buf,size_t n,int64_t offset) {
     checked(_lseeki64(fd,offset,SEEK_SET));
     return checked(_read(fd,buf,static_cast<unsigned>(n)));

@@ -1,0 +1,9 @@
+profile,build,trials,ops_per_trial,pooled_ops_s
+sessions,main,8,20000,1723205.8
+sessions,revised,8,20000,2839285.8
+catalog,main,8,20000,279289.4
+catalog,revised,8,20000,520161.5
+documents,main,8,10000,90330.2
+documents,revised,8,10000,119213.9
+inventory,main,8,1000,2607.5
+inventory,revised,8,1000,3542.8

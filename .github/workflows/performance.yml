@@ -37,8 +37,10 @@ jobs:
           set -euo pipefail
           build/base build/db-before > build/results/base.csv
           build/current build/db-after > build/results/current.csv
+          cp build/db-before/inventory-latency.csv build/results/base-inventory.csv
+          cp build/db-after/inventory-latency.csv build/results/current-inventory.csv
           head -1 build/results/environment.txt >> "$GITHUB_STEP_SUMMARY"
-          python3 tools/performance.py build/results/{base,current}.csv | tee build/results/report.md >> "$GITHUB_STEP_SUMMARY"
+          python3 tools/performance.py build/results/{base,current}.csv --inventory build/results/{base,current}-inventory.csv | tee build/results/report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v6
         with:
           name: performance-${{ github.run_id }}

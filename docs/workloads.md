@@ -17,6 +17,24 @@ Each phase uses its own database. Every key is an eight-character hexadecimal ID
 
 These are synthetic access patterns. The session trace has no expiration, the document trace performs no parsing, and the inventory trace models individual key changes with one caller. It does not implement concurrent stock reservations.
 
+## Inspect inventory latency
+
+The driver keeps the summary on stdout. After reopen verification it also
+writes `inventory-latency.csv` in the new workload directory. Each row gives
+the one-based trial and operation, the kind (R read, W put, D delete) and KV
+call time in microseconds. These are full call durations, including the sync
+for a mutation. No extra clock calls are added to the measured loop.
+
+Keep reads and mutations separate when calculating p99, p99.9 and maximum.
+The combined p99 can miss nine slow writes in 1,000 calls. Pool the raw
+samples for a given build and machine, retain per-pass results and count
+writes taking at least 10 ms. That threshold is diagnostic. For a full
+inventory trial the driver verifies exactly 300 operations recorded as
+mutations, 300 write requests and 300 WAL syncs. Smoke mode expects 60 each.
+Concurrent group commit has a separate test because writers can share a sync.
+Historical engines without these counters still run the workload but skip the
+counter assertions. The performance workflow retains both event files.
+
 ## Results with both builds using -O2
 
 Median operations per second and median trial p99 latency in microseconds. Higher throughput and lower latency are preferable. The p99 for inventory combines reads and writes.

@@ -6,6 +6,8 @@
 #include <iterator>
 #include <random>
 #include <thread>
+#include <chrono>
+#include <condition_variable>
 #include <iostream>
 #include <cstdlib>
 #include <exception>
@@ -318,6 +320,206 @@ void test_streaming_partial_compaction(const fs::path& root) {
     }
 }
 
+template<class Work>
+void run_together(int count,Work work) {
+    vector<thread> threads;
+    vector<exception_ptr> errors(count);
+    mutex gate;
+    condition_variable cv;
+    int ready=0;
+    bool go=false;
+    auto release_workers=[&] {
+        {
+            lock_guard lock(gate);
+            go=true;
+        }
+        cv.notify_all();
+        for (auto& t:threads) t.join();
+    };
+    try {
+        for (int i=0;i<count;++i) threads.emplace_back([&,i] {
+            {
+                unique_lock lock(gate);
+                if (++ready==count) cv.notify_all();
+                cv.wait(lock,[&]{ return go; });
+            }
+            try { work(i); } catch (...) { errors[i]=current_exception(); }
+        });
+        unique_lock lock(gate);
+        cv.wait(lock,[&]{ return ready==count; });
+    } catch (...) {
+        release_workers();
+        throw;
+    }
+    release_workers();
+    for (const auto& error:errors) if (error) rethrow_exception(error);
+}
+
+#ifdef KVSTORE_TEST_FAILPOINTS
+bool kv_test_cached_checksums();
+extern void (*kv_test_read_hook)();
+void test_read_overlap(const fs::path& root) {
+    KVStore db((root/"overlap").string());
+    db.put("key","value");
+    db.flush();
+    static mutex gate;
+    static condition_variable cv;
+    static int inside=0,peak=0;
+    // Installed before starting the workers and removed after both have joined.
+    kv_test_read_hook=[] {
+        unique_lock lock(gate);
+        ++inside;
+        peak=max(peak,inside);
+        cv.notify_all();
+        cv.wait_for(lock,chrono::seconds(5),[]{ return peak==2; });
+        --inside;
+    };
+    run_together(2,[&](int id) {
+        if (id) { require(db.get("key")=="value"); }
+        else { require(db.scan("k").at("key")=="value"); }
+    });
+    kv_test_read_hook=nullptr;
+    require(peak==2);
+    cout<<"Overlapping get and scan passed\n";
+}
+#endif
+
+void test_cache_capacity(const fs::path& root) {
+    for (bool large : {false,true}) {
+        const int rows=large ? 16 : 6144;
+        const size_t size=large ? 48*1024 : 128;
+        const auto path=(root/(large ? "large-cache" : "near-capacity")).string();
+        auto key=[](int i) { return "customer/"+to_string(100000+i); };
+        auto value=[&](int i) {
+            string out=to_string(i);
+            out.resize(size,char('a'+i%26));
+            return out;
+        };
+        {
+            KVStore db(path);
+            WriteBatch batch;
+            for (int i=0;i<rows;++i) batch.put(key(i),value(i));
+            db.write(batch);
+            db.flush();
+        }
+        KVStore db(path);
+        run_together(4,[&](int id) {
+            for (int i=id;i<rows;i+=4) require(db.get(key(i))==value(i));
+        });
+        const auto warm=db.stats();
+        require(warm.cache_bytes==size_t(rows)*(size+key(0).size()+16));
+        require(warm.cache_evictions==0);
+        run_together(4,[&](int id) {
+            for (int i=id;i<rows;i+=4) require(db.get(key(i))==value(i));
+        });
+        const auto hot=db.stats();
+        require(hot.cache_hits-warm.cache_hits==uint64_t(rows));
+        require(hot.block_reads==warm.block_reads && hot.cache_bytes==warm.cache_bytes);
+        db.compact();
+        require(db.stats().cache_bytes==0);
+        require(db.get(key(0))==value(0));
+    }
+    cout<<"Shared cache capacity and large-value hits passed\n";
+}
+
+void test_cache_churn(const fs::path& root) {
+    constexpr size_t budget=128*1024;
+    auto key=[](int i) { return "item/"+to_string(1000+i); };
+    auto value=[](int i) {
+        return to_string(i)+string(i%11 ? 4096 : 56*1024,char('A'+i%26));
+    };
+    KVStore db((root/"churn").string(),4*1024*1024,budget);
+    WriteBatch batch;
+    for (int i=0;i<128;++i) batch.put(key(i),value(i));
+    db.write(batch);
+    db.flush();
+    run_together(8,[&](int id) {
+        for (int i=0;i<384;++i) {
+            int n=(i*31+id*17)%128;
+            require(db.get(key(n))==value(n));
+            if (i%64==0) require(db.stats().cache_bytes<=budget);
+        }
+    });
+    auto stats=db.stats();
+    require(stats.cache_evictions>0 && stats.cache_bytes<=budget);
+    require(stats.cache_hits+stats.cache_misses==8*384);
+    require(stats.cache_misses==stats.block_reads);
+    cout<<"Concurrent mixed-size eviction passed\n";
+}
+
+void test_readers(const fs::path& root) {
+    const auto dir=(root/"readers").string();
+    auto key=[](int i) { return "row/"+to_string(10000+i); };
+    auto value=[](int i) { return string(128,'v')+to_string(i); };
+    {
+        KVStore db(dir);
+        WriteBatch batch;
+        for (int i=0;i<2048;++i) batch.put(key(i),value(i));
+        db.write(batch);
+        db.flush();
+    }
+    for (size_t budget:{0u,4096u,131072u,1048576u}) {
+        KVStore db(dir,1024*1024,budget);
+#ifdef KVSTORE_NO_MMAP
+        require(db.stats().mapped_bytes==0);
+#endif
+        // More workers than counter slots exercise shared slots as well.
+        const int workers=budget==131072 ? 36 : 8;
+        run_together(workers,[&](int id) {
+            for (int n=0;n<512;++n) {
+                int i=n%4 ? (n*97+id*37)%2048 : 0;
+                require(db.get(key(i))==value(i));
+                if (n%128==0) require(db.scan(key(i)).at(key(i))==value(i));
+            }
+        });
+        auto s=db.stats();
+        auto total=uint64_t(workers)*512;
+        require(s.bloom_checks==total && s.bloom_negatives==0);
+        require(s.cache_hits+s.cache_misses==total && s.block_reads==s.cache_misses);
+        require(s.point_decodes>=total && s.cache_bytes<=budget);
+        if (!budget) require(s.cache_hits==0);
+        if (budget==4096) require(s.cache_evictions>0);
+        if (budget==1048576) require(s.cache_hits>0);
+    }
+    cout<<"Concurrent cache and counter checks passed\n";
+}
+
+void test_readers_and_publication(const fs::path& root) {
+    auto dir=(root/"mixed-readers").string();
+    {
+        KVStore db(dir,1024*1024,131072);
+        db.write(WriteBatch{}.put("stable","v").put("deleted","old"));
+        db.flush();
+        db.write(WriteBatch{}.erase("deleted").put("pair/a","0").put("pair/b","0"));
+        db.flush();
+        run_together(7,[&](int id) {
+            if (!id) {
+                for (int i=1;i<=24;++i) {
+                    auto v=to_string(i);
+                    db.write(WriteBatch{}.put("pair/a",v).put("pair/b",v));
+                    if (i%3==0) db.flush();
+                    if (i%8==0) db.compact();
+                }
+                return;
+            }
+            for (int i=0;i<256;++i) {
+                auto pair=db.scan("pair/");
+                require(pair.size()==2 && pair.at("pair/a")==pair.at("pair/b"));
+                require(db.get("stable")=="v" && !db.get("deleted"));
+                if (i%32==0) {
+                    auto s=db.stats();
+                    require(s.cache_bytes<=131072 && s.cache_misses==s.block_reads);
+                    require(db.write_stats().operations>=5);
+                }
+            }
+        });
+    }
+    KVStore reopened(dir);
+    require(reopened.get("stable")=="v" && !reopened.get("deleted"));
+    require(reopened.get("pair/a")=="24" && reopened.get("pair/b")=="24");
+    cout<<"Readers with batches, flush, compaction and reopen passed\n";
+}
+
 void test_batches(const fs::path& root) {
     const auto path=root/"batches", wal=path/"wal.log";
     const auto dir=path.string();
@@ -430,6 +632,120 @@ void test_batch_visibility(const fs::path& root) {
 #ifdef KVSTORE_TEST_FAILPOINTS
 void kv_test_crash_at(const char* stage);
 void kv_test_group_size(size_t n);
+
+extern void (*kv_test_before_sync)();
+
+void test_reads_during_sync(const fs::path& root) {
+    // A rendezvous proves overlap without imposing a latency target.
+    static mutex gate;
+    static condition_variable cv;
+    static bool entered,observed;
+    for(bool inject:{false,true}) {
+        const auto dir=(root/(inject ? "during-error" : "during-sync")).string();
+        {
+            KVStore db(dir);
+            db.put("stock","7");
+            db.flush();
+            db.put("prior","keep");
+            auto previous=db.write_stats();
+            entered=observed=false;
+            kv_test_before_sync=[] {
+                unique_lock lock(gate);
+                entered=true;
+                cv.notify_all();
+                require(cv.wait_for(lock,chrono::seconds(10),[]{return observed;}));
+            };
+            if(inject) kv_test_crash_at("sync_error");
+            run_together(2,[&](int id) {
+                if(id==0) {
+                    bool rejected=false;
+                    try {
+                        db.write(WriteBatch{}.put("stock","6").put("sale","1").erase("prior"));
+                    } catch(const runtime_error& e) {
+                        if(string(e.what())!="injected WAL sync failure") throw;
+                        rejected=true;
+                    }
+                    require(rejected==inject);
+                } else {
+                    {
+                        unique_lock lock(gate);
+                        require(cv.wait_for(lock,chrono::seconds(10),[]{return entered;}));
+                    }
+                    require(db.get("stock")=="7" && !db.get("sale"));
+                    auto rows=db.scan("");
+                    require(rows.size()==2 && rows.at("prior")=="keep" && rows.at("stock")=="7");
+                    require(db.write_stats().wal_syncs==previous.wal_syncs);
+                    {
+                        lock_guard lock(gate);
+                        observed=true;
+                    }
+                    cv.notify_all();
+                }
+            });
+            kv_test_before_sync=nullptr;
+            kv_test_crash_at(nullptr);
+            if(inject) {
+                auto refused=[&](auto op) {
+                    try { op(); }
+                    catch(const runtime_error& e) { return string(e.what())=="I/O failure, reopen store"; }
+                    return false;
+                };
+                require(refused([&]{db.get("stock");}));
+                require(refused([&]{db.scan("");}));
+                require(refused([&]{db.flush();}));
+                require(refused([&]{db.compact();}));
+                require(refused([&]{db.put("later","bad");}));
+            } else {
+                require(db.write_stats().wal_syncs==previous.wal_syncs+1);
+                require(db.get("stock")=="6" && db.get("sale")=="1" && !db.get("prior"));
+            }
+        }
+        // A failed sync may still leave a complete batch on disk.
+        KVStore reopened(dir);
+        auto s=reopened.scan("");
+        require(s.size()==2);
+        require((s.at("stock")=="6" && s.count("sale") && s.at("sale")=="1") ||
+                (inject && s.at("stock")=="7" && s.count("prior") && s.at("prior")=="keep"));
+    }
+    cout<<"Reads during WAL sync, atomic publication and sync failure passed\n";
+}
+
+void test_concurrent_maintenance(const fs::path& root) {
+    const auto dir=(root/"concurrent-maintenance").string();
+    {
+        KVStore db(dir,512);
+        run_together(5,[&](int id) {
+            if(id==0 || id==1) {
+                for(int i=0;i<32;++i) {
+                    auto k=to_string(id)+"/"+to_string(i);
+                    db.write(WriteBatch{}.put(k+"/a",k).put(k+"/b",k));
+                }
+            } else if(id==2) {
+                for(int i=0;i<16;++i) db.flush();
+            } else if(id==3) {
+                for(int i=0;i<12;++i) db.compact();
+            } else {
+                for(int i=0;i<128;++i) {
+                    auto rows=db.scan("");
+                    for(auto& item:rows) {
+                        auto key=item.first;
+                        key.back()=key.back()=='a' ? 'b' : 'a';
+                        require(rows.at(key)==item.second);
+                    }
+                }
+            }
+        });
+        require(db.write_stats().operations==128);
+    }
+    KVStore reopened(dir);
+    auto rows=reopened.scan("");
+    require(rows.size()==128);
+    for(int id=0;id<2;++id) for(int i=0;i<32;++i) {
+        auto k=to_string(id)+"/"+to_string(i);
+        require(rows.at(k+"/a")==k && rows.at(k+"/b")==k);
+    }
+    cout<<"Concurrent commits, flush, compaction and reopen passed\n";
+}
 
 void test_group_commit(const fs::path& root) {
     for (bool inject:{false,true}) {
@@ -621,6 +937,10 @@ int main(int argc,char** argv) try {
     bool rejected=false;
     try { KVStore db(dir); } catch (const runtime_error&) { rejected=true; }
     require(rejected);
+    test_cache_capacity(path);
+    test_cache_churn(path);
+    test_readers(path);
+    test_readers_and_publication(path);
     test_batches(path);
     test_batch_visibility(path);
     test_multiple_runs(path);
@@ -628,6 +948,10 @@ int main(int argc,char** argv) try {
     test_lookup_index(path);
     test_streaming_partial_compaction(path);
 #ifdef KVSTORE_TEST_FAILPOINTS
+    require(kv_test_cached_checksums());
+    test_read_overlap(path);
+    test_reads_during_sync(path);
+    test_concurrent_maintenance(path);
     test_group_commit(path);
     test_publication_crashes(path,fs::absolute(argv[0]).string());
 #endif
