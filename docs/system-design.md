@@ -52,7 +52,7 @@ A later deletion writes a marker. A read must stop on that marker. A partial mer
 
 ## Correctness boundary
 
-A write updates the log before memory. Successful operations within one instance run serially. This API offers no general transaction, snapshot, rollback or cross-process coordination beyond the exclusive directory lock. Different calls can observe different states. Checksum errors and missing listed tables fail opening. Power-loss guarantees across operating systems, storage controllers and filesystems remain unverified.
+A write updates the log before memory. Readers can overlap each other and an in-flight WAL sync. A write group becomes visible to readers as a unit after sync. This API offers no general transaction, snapshot, rollback or cross-process coordination beyond the exclusive directory lock. Different calls can observe different states. Checksum errors and missing listed tables fail opening. Power-loss guarantees across operating systems, storage controllers and filesystems remain unverified.
 
 This is a single local engine. A network partition between replicas is outside the design. Replication would require decisions about who accepts writes, how to handle conflicting updates and what a successful acknowledgement means. A future network server would also need authentication, bounded requests and backpressure.
 

@@ -7,7 +7,8 @@ private object layout changed. The public calls and disk format are unchanged.
 | Operation | Engine lock | What this means |
 |---|---|---|
 | `get()`, `scan()`, `write_stats()` | Shared | Readers can overlap and keep the current MemTable and files stable. |
-| Write group, flush, compaction | Exclusive | The whole group becomes visible together. Disk synchronization can delay new reads. |
+| WAL append and sync | Mutation mutex | Readers see the previously published state. |
+| Write publication, flush, compaction | Mutation mutex and all reader slots | The whole group becomes visible together. Flush and compaction can still delay reads. |
 | `stats()` | Exclusive | One consistent snapshot of cache occupancy, counters and active runs. |
 
 A single scan sees both keys of a [batch](write-batches.md) together.
@@ -19,22 +20,39 @@ Scheduling and wait times still depend on the operating system.
 
 ## Shared state on the read path
 
-- A hash of the generation and block offset selects a cache shard. Each shard
-  protects its own index and LRU list. Readers hold shared ownership of the
-  returned immutable bytes through decoding, even if another thread evicts them.
-  Two misses can load the same block independently. Only one copy is charged
-  to the cache. Loading and decoding happen outside the shard lock.
-- The payload budget and 4,096 entries are split across 1 to 32 shards.
-  Below 64 KiB there is one LRU. At the default 1 MiB, each of 32 shards
-  holds up to 32 KiB and 128 entries. A block larger than its share bypasses
-  the cache. A busy shard can evict entries while others have space.
-  Indexes, in-flight buffers and evicted blocks still held by readers cost
-  additional memory. Scans and compaction bypass the cache.
-- Threads distribute read counters across 32 aligned slots. Atomic increments
-  preserve counts even when multiple threads use the same slot.
+- A thread locks one of 16 aligned slots for a read. Its lock protects the
+  counters even when several threads share a slot. A writer takes all slots
+  in order after syncing the WAL. The mutation mutex serializes writers and
+  maintenance. A failed sync disables new operations until reopen.
+- A published block owns a stable slot in a shard selected by its table ID
+  and block number. Readers pin immutable data through decoding. Two readers
+  may load the same block concurrently. Only one copy is charged to the cache.
+- Up to 16 LRU lists share one payload budget and a 4,096-entry cap. A block
+  larger than the full byte budget bypasses the cache. Hits and same-size
+  local replacements need only the shard lock. Changes to total occupancy
+  take a separate lock before the shard lock. A shard can reclaim space from
+  another shard. Metadata, pinned evictions and in-flight buffers use extra
+  memory. Scans and compaction bypass this cache.
+- Each point lookup checks record headers and compares full keys. A successful
+  body checksum is remembered for that record in that immutable copy. The
+  first access to a fresh copy verifies it again. Later in-memory damage to
+  an already verified body can go undetected until the copy is discarded.
+  Opening a table and WAL recovery still validate the underlying records.
 - If mapping fails, POSIX reads use explicit offsets. Windows protects the
   entire seek and read loop with one mutex per table. Fallback reads from the
   same table can therefore serialize on Windows.
+
+## Check the current implementation
+
+The engine tests pause a batch after append and before sync. A point read
+and a scan must complete against the prior state before the writer continues.
+Tests also cover injected sync failures, the shared cache limit, large blocks
+and concurrent writes during flush and compaction. These checks impose no
+machine-specific latency limit.
+
+See [the revised engine results](pr5-benchmarks.md) for current warm reads,
+applications and tail latency. The platform samples below describe the
+earlier fixed-shard prototype and remain here for historical comparison.
 
 ## Reproduce the comparison
 
@@ -57,6 +75,8 @@ worker release to the final worker finishing. Latency measures individual
 The script checks values and cache counters and writes a CSV under `build/`.
 
 ## Linux sample
+
+These measurements describe the earlier fixed-shard version.
 
 These are medians of five trials on a shared Linux environment with GCC 14.2.
 Each speedup compares the same number of workers. The latency columns show
@@ -92,7 +112,10 @@ The native build scripts retain normal mapping behavior.
 
 ## Windows sample
 
-[All 40 Windows runs](concurrent-reads-windows.csv) compare the working tree
+These measurements describe the earlier fixed-shard version at `8211d81`.
+See [the revised benchmark](pr5-benchmarks.md) for the shared cache.
+
+[All 40 Windows runs](concurrent-reads-windows.csv) compare the prototype
 with `6d8dedf` on Windows 11 using MSYS2 GCC 16.2.0. Each row gives medians
 from five runs per engine with 262,144 reads per run. Every timed read hit
 the cache. Latency columns are in microseconds. The separate MSVC 2019 x64

@@ -1,7 +1,7 @@
 #pragma once
 #include "memtable.h"
 #include <mutex>
-#include <shared_mutex>
+#include <array>
 #include <atomic>
 #include <deque>
 #include <utility>
@@ -45,6 +45,7 @@ public:
 };
 
 class BlockCache;
+struct KVLoadedBlock;
 class KVStore {
 public:
     explicit KVStore(std::string directory, size_t flush_bytes = 1024 * 1024,
@@ -65,21 +66,24 @@ private:
     std::string dir;
     size_t limit;
     int lock_fd = -1, log_fd = -1;
-    bool failed = false;
+    // Serialize WAL appends, resets and publication. If both are needed,
+    // take mutation before the reader stripes. Readers never take mutation.
+    std::mutex mutation;
+    std::atomic<bool> failed{false}; // A sync can fail while reads are in flight.
     MemTable pending;
     struct Table;
     std::unique_ptr<BlockCache> cache;
     struct ReadSlot;
-    static constexpr size_t slot_count=32;
+    static constexpr size_t slot_count=16;
     std::unique_ptr<ReadSlot[]> counters;
     ReadSlot& reader_slot();
     WriteStats writes;
     std::vector<std::unique_ptr<Table>> tables; // oldest to newest
-    std::shared_mutex mutex;
     std::mutex admission;
     std::atomic<bool> draining{false};
-    std::shared_lock<std::shared_mutex> read_lock();
-    std::unique_lock<std::shared_mutex> exclusive_lock();
+    std::unique_lock<std::mutex> read_lock(ReadSlot&);
+    using Exclusive=std::array<std::unique_lock<std::mutex>,slot_count>;
+    Exclusive exclusive_lock();
     void check();
     void release();
     struct Writer;
@@ -90,7 +94,7 @@ private:
     MemTable merged(const std::string&);
     void flush_pending();
     std::unique_ptr<Table> open_table(uint32_t id);
-    std::shared_ptr<const std::string> load_block(const Table&, size_t block, ReadSlot* point);
+    std::shared_ptr<const KVLoadedBlock> load_block(const Table&, size_t block, ReadSlot* point);
     uint64_t stream_merge(int fd,size_t first);
     void publish(size_t first);
 };

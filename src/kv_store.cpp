@@ -232,7 +232,37 @@ void write_manifest(const string& dir,const std::vector<uint32_t>& ids) {
 }
 
 #ifdef KVSTORE_TEST_FAILPOINTS
+// Inject damage before publication to verify that validating one record
+// cannot authorize a different record or a later allocation.
+bool kv_test_cached_checksums() {
+    auto good=encode("a",string("ok"));
+    auto damaged=encode("b",string("bad"));
+    damaged[13]^=1;
+    KVLoadedBlock pair(good+damaged);
+    int validations=0;
+    auto read=[&](const KVLoadedBlock& block,size_t index,size_t offset) {
+        auto record=std::string_view(block.data).substr(offset);
+        auto h=parse_header(record.substr(0,12));
+        block.verify_record(index,[&]{
+            ++validations;
+            verify_body(h,record.substr(12,h.body_len()+4));
+        });
+    };
+    read(pair,0,0);
+    read(pair,0,0);
+    if (validations!=1) return false;
+    for (int i=0;i<2;++i) {
+        try { read(pair,1,good.size()); return false; }
+        catch (const std::runtime_error&) {}
+    }
+    KVLoadedBlock reloaded(damaged);
+    try { read(reloaded,0,0); return false; }
+    catch (const std::runtime_error&) {}
+    return validations==4;
+}
+
 void (*kv_test_read_hook)()=nullptr;
+void (*kv_test_before_sync)()=nullptr;
 void kv_test_group_size(size_t n) { test_waiters=n; }
 void kv_test_crash_at(const char* stage) { crash_point=stage; }
 #endif
@@ -243,6 +273,7 @@ struct KVStore::Table {
         int64_t offset;
         size_t bytes;
         size_t begin; // First record in the parallel tag and offset arrays.
+        mutable BlockCache::Slot cached{};
     };
     // Only starts within a block are stored. Oversized records start at zero.
     static_assert(block_target<=UINT16_MAX);
@@ -370,19 +401,20 @@ std::unique_ptr<KVStore::Table> KVStore::open_table(uint32_t id) {
     return table;
 }
 
-// Readers usually update separate cache lines. Atomic increments remain
-// necessary when thread slots wrap. stats() samples under the exclusive lock.
+// Each reader locks one stripe. A writer takes all stripes in index
+// order. The stripe lock also protects counters when threads share a slot.
 struct alignas(64) KVStore::ReadSlot {
-    std::atomic<uint64_t> bloom_checks{0}, bloom_negatives{0}, block_reads{0};
-    std::atomic<uint64_t> cache_hits{0}, cache_misses{0}, point_decodes{0};
+    std::mutex mutex;
+    uint64_t bloom_checks=0, bloom_negatives=0, block_reads=0;
+    uint64_t cache_hits=0, cache_misses=0, point_decodes=0;
 
     void add_to(ReadStats& total) const {
-        total.bloom_checks+=bloom_checks.load(std::memory_order_relaxed);
-        total.bloom_negatives+=bloom_negatives.load(std::memory_order_relaxed);
-        total.block_reads+=block_reads.load(std::memory_order_relaxed);
-        total.cache_hits+=cache_hits.load(std::memory_order_relaxed);
-        total.cache_misses+=cache_misses.load(std::memory_order_relaxed);
-        total.point_decodes+=point_decodes.load(std::memory_order_relaxed);
+        total.bloom_checks+=bloom_checks;
+        total.bloom_negatives+=bloom_negatives;
+        total.block_reads+=block_reads;
+        total.cache_hits+=cache_hits;
+        total.cache_misses+=cache_misses;
+        total.point_decodes+=point_decodes;
     }
 };
 
@@ -392,45 +424,45 @@ KVStore::ReadSlot& KVStore::reader_slot() {
     return counters[index];
 }
 
-// Close admission while an exclusive caller drains existing readers. Some
-// shared_mutex implementations otherwise let new readers bypass it forever.
-std::unique_lock<std::shared_mutex> KVStore::exclusive_lock() {
+KVStore::Exclusive KVStore::exclusive_lock() {
     std::lock_guard gate(admission);
+    Exclusive locks;
     draining.store(true);
     try {
-        std::unique_lock guard(mutex);
-        draining.store(false);
-        return guard;
+        for (size_t i=0;i<slot_count;++i)
+            locks[i]=std::unique_lock<std::mutex>(counters[i].mutex);
     } catch (...) {
         draining.store(false);
         throw;
     }
+    draining.store(false);
+    return locks;
 }
 
-std::shared_lock<std::shared_mutex> KVStore::read_lock() {
+std::unique_lock<std::mutex> KVStore::read_lock(ReadSlot& slot) {
     if (draining.load()) {
-        std::lock_guard gate(admission); // Wait until this exclusive caller has entered.
+        std::lock_guard gate(admission);
     }
-    return std::shared_lock<std::shared_mutex>(mutex);
+    return std::unique_lock<std::mutex>(slot.mutex);
 }
 
-std::shared_ptr<const string> KVStore::load_block(const Table& table,size_t i,ReadSlot* point) {
+std::shared_ptr<const KVLoadedBlock> KVStore::load_block(const Table& table,size_t i,ReadSlot* point) {
     const auto& block=table.blocks.at(i);
-    BlockCache::Key key{table.id,block.offset};
+    const size_t stripe=i+table.id;
     if (point) {
-        if (auto hit=cache->get(key)) {
-            point->cache_hits.fetch_add(1,std::memory_order_relaxed);
+        if (auto hit=cache->get(block.cached,stripe)) {
+            ++point->cache_hits;
             return hit;
         }
-        point->cache_misses.fetch_add(1,std::memory_order_relaxed);
+        ++point->cache_misses;
     }
-    auto bytes=table.mapping.data()
-        ? std::make_shared<const string>(table.mapping.data()+block.offset,block.bytes)
-        : std::make_shared<const string>(table.read_block(block));
+    auto bytes=std::make_shared<const KVLoadedBlock>(table.mapping.data()
+        ? string(table.mapping.data()+block.offset,block.bytes)
+        : table.read_block(block));
     if (bytes->size()!=block.bytes) throw std::underflow_error("incomplete SSTable block");
     if (point) {
-        point->block_reads.fetch_add(1,std::memory_order_relaxed);
-        cache->insert(key,bytes);
+        ++point->block_reads;
+        cache->insert(block.cached,stripe,bytes);
     }
     return bytes;
 }
@@ -458,6 +490,7 @@ KVStore::KVStore(string directory, size_t flush_bytes,size_t cache_bytes)
 }
 
 void KVStore::release() {
+    cache->clear();
     tables.clear();
     for (int fd : {log_fd,lock_fd}) if (fd>=0) files::release(fd);
 }
@@ -551,17 +584,24 @@ void KVStore::submit(const WriteBatch::Operation* ops,size_t count) {
 }
 
 void KVStore::commit_group(Writer* const* group,size_t count) {
-    auto guard=exclusive_lock();
+    std::lock_guard serial(mutation);
     check();
+    // Keep the stripes held through the failure handler if applying a group
+    // throws. A reader must never see partially updated memory.
+    Exclusive guard;
     try {
         files::end(log_fd);
         for (size_t i=0;i<count;++i) append(log_fd,group[i]->bytes);
 #ifdef KVSTORE_TEST_FAILPOINTS
+        if (kv_test_before_sync) kv_test_before_sync();
         if (crash_point && std::string_view(crash_point)=="sync_error")
             throw std::runtime_error("injected WAL sync failure");
 #endif
         files::sync(log_fd);
         crash_after("wal_synced");
+        // Readers use only the last published state during the WAL I/O.
+        // Drain them before changing the visible data or statistics.
+        guard=exclusive_lock();
         ++writes.wal_syncs;
         writes.write_requests+=count;
         writes.max_group_requests=std::max<uint64_t>(writes.max_group_requests,count);
@@ -578,20 +618,20 @@ void KVStore::commit_group(Writer* const* group,size_t count) {
 }
 
 Value KVStore::get(const string& k) {
-    auto guard=read_lock();
+    auto& reads=reader_slot();
+    auto guard=read_lock(reads);
     check();
 #ifdef KVSTORE_TEST_FAILPOINTS
     if (kv_test_read_hook) kv_test_read_hook();
 #endif
     if (auto it=pending.find(k); it!=pending.end()) return it->second;
-    auto& reads=reader_slot();
     const auto hash=BloomFilter::hash(k);
     for (auto table=tables.rbegin();table!=tables.rend();++table) {
         const auto& t=**table;
         if (t.blocks.empty() || k<t.blocks.front().first || k>t.last_key) continue;
-        reads.bloom_checks.fetch_add(1,std::memory_order_relaxed);
+        ++reads.bloom_checks;
         if (!t.bloom.might_contain_hash(hash)) {
-            reads.bloom_negatives.fetch_add(1,std::memory_order_relaxed);
+            ++reads.bloom_negatives;
             continue;
         }
         const auto i=t.point_block(k);
@@ -602,13 +642,21 @@ Value KVStore::get(const string& k) {
         auto at=tags.find(tag);
         if (at==std::string_view::npos) continue;
         const auto bytes=load_block(t,i,&reads);
-        // A tag only narrows the candidates. Validate the checksum and full
-        // binary key even on the first match. A tombstone stops the search.
+        // A tag only narrows the candidates. Check every header and full
+        // key. Verify each body on first use in this immutable block copy.
         do {
-            reads.point_decodes.fetch_add(1,std::memory_order_relaxed);
-            auto r=decode_block(*bytes,t.offsets[first+at]);
-            if (r.key==k) return r.value;
-            if (r.key>k) break;
+            ++reads.point_decodes;
+            // Keep the key and nonmatching values as views into the pinned block.
+            const auto record=std::string_view(bytes->data).substr(t.offsets[first+at]);
+            const auto h=parse_header(record.substr(0,12));
+            const auto body=record.substr(12,h.body_len()+4);
+            bytes->verify_record(at,[&]{ verify_body(h,body); });
+            const int order=body.substr(0,h.key_len).compare(k);
+            if (!order) {
+                if (h.value_len==UINT32_MAX) return {};
+                return Value(std::in_place,body.data()+h.key_len,h.value_len);
+            }
+            if (order>0) break;
             at=tags.find(tag,at+1);
         } while (at!=std::string_view::npos);
     }
@@ -627,7 +675,7 @@ ReadStats KVStore::stats() {
         result.index_entries+=t->blocks.size();
         result.bloom_bytes+=t->bloom.bytes();
         result.lookup_index_bytes+=t->tags.capacity()+t->offsets.capacity()*sizeof(uint16_t)
-            +t->blocks.capacity()*sizeof(size_t)+t->heads.capacity()*sizeof(uint64_t);
+            +t->blocks.capacity()*(sizeof(size_t)+sizeof(BlockCache::Slot))+t->heads.capacity()*sizeof(uint64_t);
     }
     result.cache_bytes=cache->bytes();
     result.cache_evictions=cache->evictions();
@@ -635,7 +683,7 @@ ReadStats KVStore::stats() {
 }
 
 WriteStats KVStore::write_stats() {
-    auto guard=read_lock();
+    auto guard=read_lock(reader_slot());
     check();
     auto result=writes;
     for (const auto& table:tables) result.active_sstable_bytes+=table->file_bytes;
@@ -650,7 +698,7 @@ MemTable KVStore::merged(const string& prefix) {
         for (size_t i=table->block_for(prefix);i<table->blocks.size() && !done;++i) {
             auto bytes=load_block(*table,i,nullptr);
             for (size_t pos=0;pos<bytes->size();) {
-                auto r=decode_block(*bytes,pos);
+                auto r=decode_block(bytes->data,pos);
                 pos=static_cast<size_t>(r.next);
                 if (r.key<prefix) continue;
                 if (r.key.compare(0,prefix.size(),prefix)!=0) {
@@ -673,7 +721,7 @@ MemTable KVStore::merged(const string& prefix) {
 }
 
 MemTable KVStore::scan(const string& prefix) {
-    auto guard=read_lock();
+    auto guard=read_lock(reader_slot());
     check();
 #ifdef KVSTORE_TEST_FAILPOINTS
     if (kv_test_read_hook) kv_test_read_hook();
@@ -682,6 +730,7 @@ MemTable KVStore::scan(const string& prefix) {
 }
 
 void KVStore::compact() {
+    std::lock_guard serial(mutation);
     auto guard=exclusive_lock();
     check();
     if (tables.empty() && pending.empty()) return;
@@ -689,6 +738,7 @@ void KVStore::compact() {
 }
 
 void KVStore::flush() {
+    std::lock_guard serial(mutation);
     auto guard=exclusive_lock();
     check();
     flush_pending();
@@ -719,7 +769,7 @@ uint64_t KVStore::stream_merge(int fd,size_t first) {
     struct Cursor {
         const Table* table=nullptr;
         size_t block=0,pos=0;
-        std::shared_ptr<const string> bytes;
+        std::shared_ptr<const KVLoadedBlock> bytes;
         std::optional<Record> record;
     };
     std::vector<Cursor> sources(tables.size()-first+1);
@@ -741,7 +791,7 @@ uint64_t KVStore::stream_merge(int fd,size_t first) {
             c.bytes=load_block(*c.table,c.block++,nullptr);
             c.pos=0;
         }
-        c.record=decode_block(*c.bytes,c.pos);
+        c.record=decode_block(c.bytes->data,c.pos);
         c.pos=static_cast<size_t>(c.record->next);
     };
     // Min-heap by key. For identical keys, the newest source wins.

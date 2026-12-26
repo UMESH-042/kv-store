@@ -10,6 +10,29 @@ Use it for a local bookmark manager, a small attendance tracker, or a hands-on i
 
 **Local HTTP preview** · [Connect a Node.js backend or try the PowerShell demo](docs/http-api.md). The HTTP server listens on 127.0.0.1 and requires a bearer token for database operations. [HTTP benchmark and Windows results](docs/http-api.md#benchmark-the-local-http-api).
 
+## Explore the storage engine
+
+[Follow a sale through the database](docs/engine-walkthrough.md) with a
+[runnable C++ example](examples/trace_store.cpp). See why a receipt stays
+deleted after reopening and how a batch survives a restart.
+
+Open [the architecture](docs/architecture.md) and keep
+[`include/kv_store.h`](include/kv_store.h) beside
+[`src/kv_store.cpp`](src/kv_store.cpp). Trace one call at a time.
+
+- **Read a key.** Follow `get()` through the MemTable, Bloom filter, block
+  index and cache. What prevents a deleted key from reappearing?
+- **Write a batch.** Follow `submit()` into `commit_group()`. Readers hold
+  one slot each. The writer can sync the log while readers see the previous
+  state, then takes all slots to publish the group together. See the
+  [concurrency notes](docs/concurrent-reads.md).
+- **Check recovery.** Find `test_reads_during_sync` and
+  `test_publication_crashes` in [the tests](tests/test.cpp). Predict what a
+  read will return before and after the write becomes visible.
+- **Interpret a benchmark.** In the [workload guide](docs/workloads.md#inspect-inventory-latency),
+  compare read and write percentiles separately. A combined p99 can hide
+  occasional slow writes.
+
 ## Try the downloadable kit
 
 On [Releases](https://github.com/UMESH-042/kv-store/releases), look for a v1.2.0 or later kit with `kv-server`. The v1.1.0 archives contain only the CLI. If the kit is unavailable, follow the [HTTP source build](docs/http-api.md#windows-quick-start) or the CLI quick start below.
@@ -36,6 +59,24 @@ $db = "data\demo-" + (Get-Date -Format 'yyyyMMdd-HHmmss')
 .\build\kv.exe $db get user:01
 .\build\kv.exe $db scan user:
 ```
+
+#### If VS Code marks valid types as undefined
+
+Open the repository root, the folder containing `build.cmd`. In
+`src/kv_store.cpp`, use **Go to Definition** on `"kv_store.h"`. Confirm the
+file is the project's `include/kv_store.h`. Benchmark folders under `build`
+can contain copies from earlier revisions.
+
+For the Microsoft C/C++ extension, choose the compiler you build with,
+select C++17 and set the project include paths to `${workspaceFolder}/include`
+and `${workspaceFolder}/src`. Avoid adding the whole tree recursively.
+If a configuration provider or compilation database is active, check its
+include paths too. Run **C/C++: Reset IntelliSense Database** after changing
+the configuration. Use **Ctrl+Shift+M** to inspect the first remaining error.
+
+To view staged changes without a pager, run `git --no-pager diff --cached --stat`.
+If you are already in a pager, `q` returns control to the calling script and
+any remaining commands can run.
 
 ### Linux · Bash
 
@@ -113,6 +154,18 @@ Run `kv DIRECTORY COMMAND`. Use `.\build\kv.exe` on Windows or `./build/kv` on L
 
 ## Benchmarks
 
+### Concurrent reads and cache changes
+
+In the Windows MSVC session trace, single-threaded lookup throughput rose
+from **1.72M to 2.84M lookups/s (+64.8%)** versus `6d8dedf`. Sessions,
+catalog and document reads improved in the Windows run and both Linux runs.
+Mixed inventory results varied with slow writes. The Linux warm-cache test
+also shows how throughput changes from one to eight readers.
+
+[Methods, trade-offs and trial data](docs/pr5-benchmarks.md) · [Repeat the application comparison](tools/compare_profiles.py)
+
+### Earlier attendance benchmark against LevelDB
+
 **How much does access pattern matter?** One million synthetic attendance records cover 100 sessions of 10,000 trainees. A lookup across all sessions can touch any of those records. A lookup in the latest session revisits a much smaller set.
 
 ![Windows throughput in operations per second for KV-Store and LevelDB 1.23. Random hits 586,035 vs 357,886. Recent hits 2,133,331 vs 442,887. Missing keys 5,579,756 vs 1,188,631. Check-ins 1,117 vs 1,108.](docs/assets/throughput.svg)
@@ -181,7 +234,7 @@ The ranking changed with the workload. In a **separate Linux run** against the c
 
 ## Before using real data
 
-- One process owns each store. Threads can [read and scan concurrently](docs/concurrent-reads.md) on one instance. Writes, flushes and compaction require exclusive access.
+- One process owns each store. Threads can [read and scan concurrently](docs/concurrent-reads.md) on one instance. Reads can continue during WAL append and sync. Publishing a write group, flushing and compaction take exclusive access.
 - Keys and values are binary strings up to 16 MiB each. Scans collect matching records in memory.
 - Batches apply writes atomically. A read followed by a write is two operations. There are no read-write transactions, replication or snapshots.
 - Tests cover selected process crashes. Power-loss durability remains unverified. Keep [backups of the closed database](docs/user-guide.md#back-up-and-restore).

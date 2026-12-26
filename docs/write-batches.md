@@ -38,11 +38,12 @@ writer takes a prefix of at most 64 requests and 1 MiB of log bytes. A larger
 request runs alone. A lone writer starts immediately. Other callers can queue
 while a group performs I/O. No background thread or sleep is required.
 
-The leader releases the queue lock, takes the engine lock and appends each
-request in order. It syncs once, applies the changes and checks the flush
-threshold after the entire group. The leader then releases the engine lock,
-marks every group member complete under the queue lock and wakes the next
-leader. Reads, flushes and compaction still share the engine lock.
+The leader releases the queue lock and takes the mutation mutex. It appends
+the group and syncs once. Reads can still see the prior state during that I/O.
+The leader takes all reader locks to publish the complete group, then checks
+the flush threshold. Flush and compaction take the same mutation mutex before
+locking readers, so neither can reset the WAL during a commit. The leader
+releases these locks before marking requests complete under the queue lock.
 
 Each request has its own log record. If a crash interrupts the group, a prefix
 of complete requests can appear on recovery. A multi-operation batch is one

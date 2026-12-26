@@ -32,7 +32,7 @@ flowchart TD
 | `src/table_mapping.h` | Read-only SSTable mapping with ordinary file reads as fallback |
 | `src/files.h` | POSIX and Windows file operations, synchronization and locking |
 | `include/bloom_filter.h` | Bloom filter with stable key hashing |
-| `src/block_cache.h` | Byte-bounded LRU cache indexed by generation and offset |
+| `src/block_cache.h` | Shared byte budget with a per-block slot and sharded LRU lists |
 | `src/main.cpp` | CLI and read-path demonstration |
 | `src/benchmark.cpp` | Deterministic workload and metric reporting |
 | `tests/test.cpp` | Regression tests, including child-process crash injection |
@@ -40,8 +40,8 @@ flowchart TD
 ## Walk through a write
 
 1. Serialize the key and value into a checksummed record. A null optional value encodes a deletion; an empty string is a live value.
-2. Queue the encoded request. The FIFO leader takes the store mutex and appends a bounded group. It synchronizes the WAL once before changing memory. See [write batches](write-batches.md).
-3. Apply all operations in order to the MemTable. Check the flush threshold after the complete group.
+2. Queue the encoded request. The FIFO leader takes the mutation mutex and appends a bounded group. It synchronizes the WAL once while readers can still see the prior state. See [write batches](write-batches.md).
+3. Take all reader locks and apply the operations in order to the MemTable. Check the flush threshold after the complete group.
 4. Write a sorted run to a temporary file. Sync and close it, then publish the run.
 5. Write, sync and replace the manifest. The manifest lists active runs by ascending generation.
 6. Truncate and synchronize the WAL. Close handles for replaced runs before attempting cleanup.
@@ -50,7 +50,7 @@ A completed operation is recoverable after a process exits at the tested boundar
 
 ## Lookup and tombstones
 
-GET checks the MemTable first. It examines sorted runs in reverse generation order, skips ranges outside the key, and checks each Bloom filter. A negative Bloom result avoids an index lookup and block load. A positive result triggers a binary search over the first keys of the blocks, accelerated by packed prefixes. Within the chosen block, matching one-byte tags yield offsets to candidate records. The engine checks their checksums and full keys before returning a result. Even a tag collision can never establish equality by itself. The cache uses the generation and block offset as its identity.
+GET checks the MemTable first. It examines sorted runs in reverse generation order, skips ranges outside the key, and checks each Bloom filter. A negative Bloom result avoids an index lookup and block load. A positive result triggers a binary search over the first keys of the blocks, accelerated by packed prefixes. Within the chosen block, matching one-byte tags yield offsets to candidate records. The engine checks each header and compares full keys. It remembers successful body checksums per record in an immutable block copy. Loading a new copy resets verification. Each live table block owns its cache slot.
 
 If a matching record is a deletion tombstone, the result is missing immediately. Returning an older value would resurrect a deleted key. Prefix scans merge matching records by generation and remove tombstones after incorporating the MemTable.
 
@@ -58,7 +58,7 @@ If a matching record is a deletion tombstone, the result is missing immediately.
 
 The Bloom filter uses about ten bits per physical record, including tombstones. All seven probes use the same group of up to 512 bits. Packed eight-byte prefixes accelerate the sparse index search. Full keys resolve ties. Each record adds a one-byte tag and a two-byte offset within its block.
 
-The default cache divides 1 MiB of block payload and 4,096 entries across 32 independently locked LRU lists. Hits refresh recency within a shard. Blocks larger than their shard budget bypass it. Scans and compaction bypass the point cache, and replacing existing runs clears it. The configured cache budget excludes the indexes, Bloom filters and OS page cache.
+The default cache shares a 1 MiB payload budget and a 4,096-entry cap across 16 independently locked LRU lists. Hits refresh recency within a shard. One block can use the full byte budget. Scans and compaction bypass the point cache, and replacing existing runs clears it. The configured cache budget excludes the indexes, Bloom filters and OS page cache.
 
 ## On-disk format
 
@@ -105,7 +105,7 @@ The test process exits immediately without C++ stack unwinding and the parent op
 
 ## Trade-offs and known limits
 
-- A single process owns the database directory through an OS-level lock. Point reads and scans [share the engine lock](concurrent-reads.md). Writers queue under a separate mutex. Commits, flushes, compaction and read statistics snapshots take the engine lock exclusively.
+- A single process owns the database directory through an OS-level lock. Point reads and scans [share the engine lock](concurrent-reads.md). Writers queue under a separate mutex. Write publication, flushes, compaction and read statistics snapshots take every reader lock.
 - WAL synchronization favors process-crash durability over write throughput. Concurrent writers can share a sync. A group can temporarily exceed the flush threshold.
 - File replacement and directory synchronization are separate concerns. Linux synchronizes the database directory after publication. Windows uses write-through replacement and has no portable directory fsync in this implementation. Power-loss behavior has not been established.
 - The manifest is authoritative, so unlisted files after an interrupted publication or failed cleanup are ignored. They can consume storage. External removal of the manifest or complete records cannot always be detected by checksums. Keep backups and never modify a live database directory.
