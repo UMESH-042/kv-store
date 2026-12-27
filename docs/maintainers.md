@@ -1,10 +1,10 @@
 # Optional GitHub workflows
 
-A normal push runs tests. The three workflows below require manual dispatch. The repository owner controls visibility and publication. The commands assume a GitHub CLI login with access to this repository. Use PowerShell from the root after pushing the workflow files to the default branch.
+A normal push runs tests. Dashboard changes on main also publish automatically. The workflows below support manual dispatch. The repository owner controls visibility and publication. The commands assume a GitHub CLI login with access to this repository. Use PowerShell from the root after pushing the workflow files to the default branch.
 
 ## Publish the dashboard when ready
 
-1. Review `docs/benchmark.html` locally. The file contains the synthetic Windows trial data. A Pages site can be public even when its repository is private. Confirm that the repository is eligible and that you intend to publish the dashboard.
+1. Review `docs/benchmark.html` locally. The file embeds the Linux CSVs and historical Windows trials. Keep these copies in sync with the source CSVs. A Pages site can be public even when its repository is private. Confirm that the repository is eligible and that you intend to publish the dashboard.
 2. On GitHub, open **Settings → Pages → Build and deployment → Source** and select **GitHub Actions**.
 3. Open **Actions → Publish benchmark dashboard → Run workflow** and choose `main`, or run the command below.
 
@@ -13,7 +13,7 @@ gh workflow run pages.yml --ref main
 gh run list --workflow pages.yml --limit 1
 ```
 
-Open the workflow run. Follow the deployment URL shown by the publish job. Check the controls and CSV download, then add the verified URL to the README. Running this job replaces the repository's Pages site. The job copies only `docs/benchmark.html` to `index.html`. Publishing a newer dashboard requires another manual run.
+Open the workflow run. Follow the deployment URL shown by the publish job. Check the controls and CSV download, then add the verified URL to the README. Running this job replaces the repository's Pages site. The job copies only `docs/benchmark.html` to `index.html`. Merging changes to `docs/benchmark.html` into main publishes automatically. Use manual dispatch for a repeat deployment.
 
 [GitHub Pages configuration](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site) · [Workflow](../.github/workflows/pages.yml)
 

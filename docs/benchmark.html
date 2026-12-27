@@ -96,6 +96,19 @@ footer{font-size:13px;color:var(--muted);padding:4px 0}
 #http .barlabel{margin-top:19px}
 #http .barlabel:first-child{margin-top:14px}
 @media(max-width:570px){#views button{padding:9px;font-size:13px}#methods{width:100%}#methods button{flex:1}}
+#views{flex-wrap:wrap}
+#linux .pairline{display:flex;justify-content:space-between;gap:8px;margin:18px 0 6px;flex-wrap:wrap}
+#linux .pairline strong{font-size:21px}
+#linux .chart small{color:#cae0ee}
+#linux .controls label{min-width:0}
+#linux .controls select{width:100%}
+#linux .panel{overflow:auto}
+#linux a{color:#2358a6}
+#linux .summary{margin:14px 0 0}
+#linux .chart h2{color:white}
+#linux .controls{justify-content:flex-start}
+#linux table{min-width:265px}
+@media(max-width:550px){#views button{padding:9px 6px;font-size:12px}#linux table{font-size:12px}}
 </style>
 <body>
 <header>
@@ -115,12 +128,40 @@ footer{font-size:13px;color:var(--muted);padding:4px 0}
 </header>
 <main class="wrap">
   <div id="views" role="group" aria-label="Benchmark dataset">
-    <button data-view="embedded">Embedded engine</button>
-    <button data-view="http">HTTP API</button>
+    <button data-view="linux">Linux comparison</button>
+    <button data-view="embedded">Windows archive</button>
+    <button data-view="http">HTTP archive</button>
   </div>
-  <div id="embedded">
+  <div id="linux">
+    <div class="kicker">Linux · KV-Store 962428e · 4 paired trials per case</div>
+    <h1>Benchmark explorer</h1>
+    <p>KV-Store led on repeated session reads. The LevelDB 1.20 variant bundled with classic-level 3.0.0 led on catalog and document reads. Explore all 23 synthetic cases below.</p>
+    <div class="controls">
+      <label>Workload<select id="study"><option>Applications</option><option>100K keys</option><option>1M keys</option><option>Synchronous inserts</option></select></label>
+      <label>Test case<select id="scenario"></select></label>
+      <label>Measure<select id="stat"></select></label>
+    </div>
+    <div class="grid">
+      <section class="panel chart" aria-live="polite">
+        <h2 id="plotTitle"></h2><small id="linuxDirection"></small>
+        <div class="pairline"><span>KV-Store</span><strong id="kvNum"></strong></div>
+        <div class="track"><div class="fill" id="kvFill"></div></div>
+        <div class="pairline"><span>LevelDB 1.20 variant</span><strong id="ldNum"></strong></div>
+        <div class="track"><div class="fill" style="background:var(--sky)" id="ldFill"></div></div>
+        <div class="summary" id="pairCount"></div>
+      </section>
+      <section class="panel"><h2>Individual trials</h2><table id="linuxTrials"></table><p class="small">Each bar shows the median of four trials. The engines took turns running first.</p></section>
+    </div>
+    <section class="panel lower"><h2>What was measured</h2>
+      <p id="caseNote"></p>
+      <p>Each engine had a 1 MiB block cache budget and a 16 MiB write buffer or flush setting. With one million keys and one random reader, median open time was 356 ms for KV-Store and 6 ms for LevelDB. Read throughput excludes opening.</p>
+      <p class="small">Shared Linux VM · GCC 14.2 · Four short trials per engine. Small differences can reflect run-to-run variation. Export CSV saves the selected workload family’s source file.</p>
+      <a href="https://github.com/UMESH-042/kv-store/blob/main/docs/paired-linux.md">Methods, limitations and reproduction steps</a> · <a href="https://github.com/UMESH-042/kv-store">Repository</a>
+    </section>
+  </div>
+  <div id="embedded" hidden>
   <div class="kicker">Windows &nbsp; / &nbsp; 1,000,000 attendance records</div>
-  <h1>Benchmark explorer</h1>
+  <h1>Windows attendance archive</h1><p>Historical measurements from earlier engine revisions. The Linux study uses different data, hardware and a different LevelDB build. Compare only within this experiment.</p>
   <p>KV-Store and LevelDB 1.23 &nbsp;·&nbsp; 100 sessions of 10,000 trainees &nbsp;·&nbsp; One caller</p>
   <noscript>Enable JavaScript to view the charts or open the CSV in a spreadsheet.</noscript>
   <div class="controls">
@@ -186,7 +227,7 @@ footer{font-size:13px;color:var(--muted);padding:4px 0}
   </div>
   <div id="http" hidden>
     <div class="kicker">Windows &nbsp; / &nbsp; 21,600 timed requests</div>
-    <h1>Local HTTP performance</h1>
+    <h1>Windows HTTP archive</h1><p>Historical localhost measurements. These include client and server overhead and cover a separate workload from the embedded engine tests.</p>
     <p>How does adding clients affect request rate and latency? Compare three trials per client count.</p>
     <div class="controls">
       <div id="methods" role="group" aria-label="HTTP method">
@@ -317,6 +358,194 @@ indexed,kv,checkin,3,1000,868.69,1151.15,855.00,1210.60
 indexed,leveldb,checkin,3,1000,889.37,1124.39,872.20,1247.50
 indexed,kv,checkin,4,1000,907.43,1102.02,875.40,1237.50
 indexed,leveldb,checkin,4,1000,894.16,1118.36,877.10,1254.50
+</script>
+<script type="text/plain" id="appsData">profile,engine,trial,keys,value_bytes,ops,ops_s,p50_us,p99_us
+sessions,kv,1,8192,128,20000,2409078.081,0.140,1.582
+sessions,leveldb,1,8192,128,20000,528768.692,1.132,2.214
+sessions,leveldb,2,8192,128,20000,724691.508,1.131,1.992
+sessions,kv,2,8192,128,20000,3677302.713,0.140,1.211
+sessions,kv,3,8192,128,20000,3426302.629,0.140,1.082
+sessions,leveldb,3,8192,128,20000,709978.881,1.141,1.993
+sessions,leveldb,4,8192,128,20000,760703.314,1.132,1.793
+sessions,kv,4,8192,128,20000,3294665.492,0.140,1.252
+catalog,kv,1,4096,1024,20000,268491.979,2.123,5.729
+catalog,leveldb,1,4096,1024,20000,335836.609,1.512,9.725
+catalog,leveldb,2,4096,1024,20000,371488.309,1.433,4.457
+catalog,kv,2,4096,1024,20000,354668.971,1.953,5.298
+catalog,kv,3,4096,1024,20000,249155.571,2.013,5.829
+catalog,leveldb,3,4096,1024,20000,488163.476,1.382,2.534
+catalog,leveldb,4,4096,1024,20000,454224.112,1.342,2.604
+catalog,kv,4,4096,1024,20000,399798.989,1.873,4.487
+documents,kv,1,512,8192,10000,83312.528,10.616,85.408
+documents,leveldb,1,512,8192,10000,303192.290,1.833,7.021
+documents,leveldb,2,512,8192,10000,277734.659,1.903,22.674
+documents,kv,2,512,8192,10000,78610.886,10.626,93.620
+documents,kv,3,512,8192,10000,56828.904,11.678,98.838
+documents,leveldb,3,512,8192,10000,145377.401,2.834,14.842
+documents,leveldb,4,512,8192,10000,143502.999,2.874,15.683
+documents,kv,4,512,8192,10000,80835.100,11.447,32.289
+inventory,kv,1,2048,128,1000,3155.671,2.724,3133.643
+inventory,leveldb,1,2048,128,1000,3219.238,4.167,2405.835
+inventory,leveldb,2,2048,128,1000,3817.026,4.677,1583.396
+inventory,kv,2,2048,128,1000,3800.928,2.704,2106.263
+inventory,kv,3,2048,128,1000,3755.125,2.844,1740.887
+inventory,leveldb,3,2048,128,1000,2408.870,5.288,4166.246
+inventory,leveldb,4,2048,128,1000,2460.136,5.628,3939.387
+inventory,kv,4,2048,128,1000,2637.921,3.185,3173.869
+</script>
+<script type="text/plain" id="scaleData">engine,mode,rows,trial,threads,batch,open_us,wall_us,rows_s,p50_us,p95_us,p99_us,peak_rss_kib,db_bytes
+kv,random,100000,1,1,1,31022.093,153587.237,651095.768,1.101,1.582,2.283,41372,15200016
+leveldb,random,100000,1,1,1,4172.780,247912.937,403367.413,1.763,2.333,5.158,38080,14478255
+kv,random,100000,1,2,1,30292.925,83268.201,1200938.639,1.212,1.753,2.283,42208,15200016
+leveldb,random,100000,1,2,1,4177.483,119493.211,836867.628,2.113,2.704,3.065,38060,14478258
+kv,random,100000,1,4,1,52055.750,63798.847,1567426.446,1.242,2.033,18.117,42944,15200016
+leveldb,random,100000,1,4,1,6191.794,80057.572,1249101.084,2.143,2.925,5.077,38184,14478261
+kv,random,100000,1,8,1,55990.055,150752.750,663337.816,1.562,5.568,188.156,45036,15200016
+leveldb,random,100000,1,8,1,7743.936,114972.023,869776.815,2.244,3.164,21.372,38256,14478261
+kv,hot,100000,1,1,1,27594.513,20083.475,4979217.989,0.100,0.131,0.170,24580,15200016
+leveldb,hot,100000,1,1,1,3760.764,155616.720,642604.471,1.042,1.251,2.033,24208,14478261
+kv,miss,100000,1,1,1,30167.186,11069.856,9033541.177,0.060,0.080,0.200,13328,15200016
+leveldb,miss,100000,1,1,1,4464.794,72056.519,1387799.486,0.440,1.662,2.193,24108,14478261
+leveldb,random,100000,2,1,1,5198.823,462965.701,215998.723,2.013,3.295,60.419,38020,14478261
+kv,random,100000,2,1,1,42357.580,260720.583,383552.380,1.262,1.873,3.966,41412,15200016
+leveldb,random,100000,2,2,1,6321.277,194682.349,513657.250,2.313,2.954,21.432,38176,14478261
+kv,random,100000,2,2,1,63880.628,117596.044,850368.742,1.382,2.023,3.125,42192,15200016
+leveldb,random,100000,2,4,1,5082.527,132374.721,755431.243,2.103,2.935,19.959,38252,14478261
+kv,random,100000,2,4,1,31817.613,158556.860,630688.574,1.542,2.474,30.095,43884,15200016
+leveldb,random,100000,2,8,1,9672.159,109076.368,916788.869,2.233,3.234,36.153,38256,14478261
+kv,random,100000,2,8,1,28154.399,146066.130,684621.411,1.583,2.954,185.684,46812,15200016
+leveldb,hot,100000,2,1,1,6559.409,170880.519,585204.215,1.042,1.302,3.395,24188,14478261
+kv,hot,100000,2,1,1,38102.902,19448.372,5141818.554,0.100,0.130,0.160,24592,15200016
+leveldb,miss,100000,2,1,1,5299.332,84170.530,1188064.279,0.441,1.792,2.383,24040,14478261
+kv,miss,100000,2,1,1,70308.819,14945.287,6691072.577,0.060,0.081,0.311,13916,15200016
+kv,random,100000,3,1,1,33163.487,203495.780,491410.682,1.352,1.873,3.865,41400,15200016
+leveldb,random,100000,3,1,1,6037.167,294967.239,339020.701,1.842,2.504,16.044,38124,14478261
+kv,random,100000,3,2,1,31827.467,81168.629,1232003.069,1.292,1.853,2.343,41552,15200016
+leveldb,random,100000,3,2,1,5685.107,142599.106,701266.669,2.233,2.814,3.305,38060,14478261
+kv,random,100000,3,4,1,34516.361,108793.606,919171.665,1.472,2.263,20.710,43192,15200016
+leveldb,random,100000,3,4,1,4774.737,159823.927,625688.543,2.263,3.064,17.947,38188,14478261
+kv,random,100000,3,8,1,47110.204,291072.343,343557.203,1.813,3.335,196.565,47800,15200016
+leveldb,random,100000,3,8,1,39431.461,129427.765,772631.746,2.373,3.275,25.939,37964,14478261
+kv,hot,100000,3,1,1,50613.687,33506.548,2984491.270,0.101,0.140,0.251,24576,15200016
+leveldb,hot,100000,3,1,1,9897.217,173602.756,576027.722,1.052,1.322,3.746,24216,14478261
+kv,miss,100000,3,1,1,30757.496,12367.353,8085804.618,0.060,0.081,0.250,13784,15200016
+leveldb,miss,100000,3,1,1,5392.024,111757.525,894794.333,0.441,1.823,2.614,24016,14478261
+leveldb,random,100000,4,1,1,4888.986,257870.887,387790.965,1.783,2.384,5.508,38060,14478261
+kv,random,100000,4,1,1,29262.110,183541.428,544836.123,1.241,1.772,3.255,41400,15200016
+leveldb,random,100000,4,2,1,7394.127,147451.932,678187.113,2.013,2.744,4.206,38060,14478261
+kv,random,100000,4,2,1,26904.133,78992.445,1265943.851,1.232,1.793,2.404,42172,15200016
+leveldb,random,100000,4,4,1,4383.159,106010.340,943304.210,2.023,2.904,18.897,38156,14478261
+kv,random,100000,4,4,1,31470.491,123365.372,810600.239,1.332,2.393,29.633,43096,15200016
+leveldb,random,100000,4,8,1,6994.620,91019.067,1098670.897,2.303,3.184,22.183,38184,14478261
+kv,random,100000,4,8,1,25793.018,142520.358,701654.145,1.633,3.275,198.772,46396,15200016
+leveldb,hot,100000,4,1,1,5378.639,153192.322,652774.230,1.042,1.342,2.223,24252,14478261
+kv,hot,100000,4,1,1,30002.357,20346.375,4914880.415,0.100,0.131,0.170,24588,15200016
+leveldb,miss,100000,4,1,1,4640.242,81959.098,1220120.797,0.431,1.762,2.313,24108,14478261
+kv,miss,100000,4,1,1,30266.024,13214.493,7567448.861,0.060,0.090,0.291,14096,15200016
+kv,random,1000000,1,1,1,363116.684,383019.416,261083.370,1.893,2.774,18.206,181308,152000016
+leveldb,random,1000000,1,1,1,6918.399,509905.185,196114.891,2.603,3.755,33.939,165476,144763626
+kv,random,1000000,1,2,1,280505.660,129311.862,773324.260,2.123,2.644,3.455,181700,152000016
+leveldb,random,1000000,1,2,1,6585.606,162189.817,616561.519,2.864,3.535,4.085,165432,144763627
+kv,random,1000000,1,4,1,281602.518,146484.720,682665.059,2.134,2.984,24.095,183628,152000016
+leveldb,random,1000000,1,4,1,4310.506,98694.722,1013225.408,2.884,3.625,5.758,165348,144763627
+kv,random,1000000,1,8,1,260871.906,111060.527,900409.918,2.213,3.374,93.373,185116,152000016
+leveldb,random,1000000,1,8,1,3142.456,173197.715,577374.823,3.024,4.116,83.319,165220,144763627
+kv,hot,1000000,1,1,1,380055.199,43193.487,2315163.858,0.110,0.151,0.350,30980,152000016
+leveldb,hot,1000000,1,1,1,16830.737,313015.994,319472.493,1.082,1.742,9.013,24260,144763627
+kv,miss,1000000,1,1,1,413391.128,37729.090,2650474.740,0.180,0.350,0.831,29612,152000016
+leveldb,miss,1000000,1,1,1,8253.219,156995.139,636962.397,0.811,2.483,8.833,140088,144763627
+leveldb,random,1000000,2,1,1,4551.666,354170.203,282350.122,2.483,3.285,25.677,165480,144763627
+kv,random,1000000,2,1,1,352422.398,375898.014,266029.605,1.883,2.774,22.433,181296,152000016
+leveldb,random,1000000,2,2,1,17357.122,256708.007,389547.647,3.074,3.906,59.457,165488,144763627
+kv,random,1000000,2,2,1,375916.749,137740.628,726002.208,2.163,2.744,4.326,181548,152000016
+leveldb,random,1000000,2,4,1,5211.577,212458.532,470680.085,2.954,3.856,28.873,165344,144763627
+kv,random,1000000,2,4,1,373338.429,82949.110,1205558.444,2.133,2.804,19.238,182320,152000016
+leveldb,random,1000000,2,8,1,4456.945,108461.826,921983.371,2.935,3.896,26.028,165264,144763627
+kv,random,1000000,2,8,1,302389.718,204077.612,490009.654,2.444,4.487,293.812,185772,152000016
+leveldb,hot,1000000,2,1,1,13977.701,170450.013,586682.267,1.072,1.332,3.725,24216,144763627
+kv,hot,1000000,2,1,1,363938.496,29284.387,3414788.911,0.110,0.150,0.271,30996,152000016
+leveldb,miss,1000000,2,1,1,7957.247,276364.498,361840.977,0.951,2.714,11.227,139680,144763629
+kv,miss,1000000,2,1,1,333280.529,32497.222,3077186.105,0.180,0.341,0.681,29020,152000016
+kv,random,1000000,3,1,1,359143.846,426703.148,234354.962,1.963,2.754,25.807,181460,152000016
+leveldb,random,1000000,3,1,1,19972.561,549913.134,181846.902,2.644,3.836,64.324,165384,144763632
+kv,random,1000000,3,2,1,279855.815,223181.817,448065.175,2.103,2.894,12.949,182336,152000016
+leveldb,random,1000000,3,2,1,4804.800,198330.919,504207.818,2.924,3.645,4.446,165448,144763633
+kv,random,1000000,3,4,1,378127.006,135730.032,736756.623,2.143,2.954,24.916,184264,152000016
+leveldb,random,1000000,3,4,1,5017.910,281277.480,355520.819,2.934,3.966,24.946,165296,144763633
+kv,random,1000000,3,8,1,334530.490,248488.105,402433.750,2.424,3.766,284.748,185400,152000016
+leveldb,random,1000000,3,8,1,6761.312,182494.771,547960.906,3.044,4.026,88.981,165344,144763633
+kv,hot,1000000,3,1,1,347313.473,18358.551,5447052.984,0.110,0.140,0.170,30988,152000016
+leveldb,hot,1000000,3,1,1,9716.474,172725.168,578954.423,1.071,1.272,2.133,24232,144763633
+kv,miss,1000000,3,1,1,333048.566,19665.260,5085109.477,0.080,0.260,0.530,30124,152000016
+leveldb,miss,1000000,3,1,1,4453.913,190757.535,524225.688,0.771,2.334,6.910,139844,144763633
+leveldb,random,1000000,4,1,1,5556.974,369226.860,270836.201,2.493,3.295,25.087,165512,144763633
+kv,random,1000000,4,1,1,304622.868,295040.640,338936.358,1.853,2.484,19.439,181464,152000016
+leveldb,random,1000000,4,2,1,7135.241,162310.514,616103.033,2.914,3.585,4.097,165448,144763633
+kv,random,1000000,4,2,1,380486.760,181377.890,551335.116,2.174,2.774,7.822,182500,152000016
+leveldb,random,1000000,4,4,1,5776.795,90132.937,1109472.334,2.884,3.636,6.780,165508,144763633
+kv,random,1000000,4,4,1,283681.957,110875.541,901912.172,2.163,2.945,21.932,183024,152000016
+leveldb,random,1000000,4,8,1,4443.418,133897.134,746841.975,3.044,4.016,26.088,165240,144763633
+kv,random,1000000,4,8,1,316152.329,109875.631,910119.915,2.293,3.595,101.209,184500,152000016
+leveldb,hot,1000000,4,1,1,3664.765,146253.380,683744.882,1.071,1.282,2.073,24200,144763633
+kv,hot,1000000,4,1,1,321064.294,15656.216,6387239.420,0.100,0.130,0.150,30984,152000016
+leveldb,miss,1000000,4,1,1,7146.588,139465.926,717021.016,0.781,2.314,6.389,141684,144763633
+kv,miss,1000000,4,1,1,329138.985,18935.366,5281123.164,0.080,0.260,0.511,29660,152000016
+kv,write,512,1,1,1,1135.431,467133.256,1096.047,733.272,2156.543,3969.278,8960,77824
+leveldb,write,512,1,1,1,7392.250,522794.456,979.352,810.476,2345.597,4917.308,8960,81545
+kv,write,512,1,2,1,1154.944,293262.726,1745.875,968.650,2455.008,3452.767,8960,77824
+leveldb,write,512,1,2,1,4396.208,286864.168,1784.817,888.141,2377.008,4623.543,8960,78334
+kv,write,512,1,4,1,1004.412,168132.110,3045.224,1138.130,2566.989,5956.587,8960,77824
+leveldb,write,512,1,4,1,3127.776,189085.952,2707.763,1280.210,3329.013,5748.575,8960,75750
+kv,write,512,1,8,1,1120.183,98558.788,5194.869,1287.880,3247.984,4688.135,8960,77824
+leveldb,write,512,1,8,1,4059.712,113642.814,4505.344,1517.730,3267.082,9296.571,8960,74040
+kv,write,8192,1,1,16,1446.049,558801.314,14659.951,891.546,2600.082,4456.162,8960,1253376
+leveldb,write,8192,1,1,16,10614.988,528415.056,15502.965,873.605,2698.198,3308.854,8960,1156976
+kv,write,8192,1,1,32,1043.199,280317.174,29224.039,998.914,1787.803,3695.614,8960,1249280
+leveldb,write,8192,1,1,32,7926.569,302743.419,27059.217,935.050,2999.222,5469.162,8960,1152112
+kv,write,8192,1,1,128,881.121,92711.042,88360.564,1170.618,3163.810,5816.529,8960,1246208
+leveldb,write,8192,1,1,128,3781.674,67601.146,121181.378,991.796,1448.580,3219.034,8960,1148464
+leveldb,write,512,2,1,1,7528.239,313143.629,1635.032,506.490,977.150,2702.915,8960,81545
+kv,write,512,2,1,1,1022.313,314456.237,1628.207,542.043,986.448,1666.702,8960,77824
+leveldb,write,512,2,2,1,3891.160,240088.203,2132.550,770.120,1791.380,2595.643,8960,78315
+kv,write,512,2,2,1,717.450,382945.396,1337.005,1006.448,3518.848,7946.294,8960,77824
+leveldb,write,512,2,4,1,6990.323,229022.050,2235.593,1527.129,3718.803,5138.614,8960,75750
+kv,write,512,2,4,1,1039.448,226631.905,2259.170,1612.299,3368.501,6834.219,8960,77824
+leveldb,write,512,2,8,1,5006.073,255621.088,2002.965,2539.738,10301.856,22261.270,8960,74078
+kv,write,512,2,8,1,3865.410,199042.126,2572.320,2389.800,6430.137,7547.202,8960,77824
+leveldb,write,8192,2,1,16,7984.141,1286772.415,6366.316,1651.797,6160.526,14133.136,8960,1156976
+kv,write,8192,2,1,16,4662.624,1045070.839,7838.703,1647.100,4770.433,7119.997,8960,1253376
+leveldb,write,8192,2,1,32,12005.471,471722.014,17366.160,1412.360,4604.915,6034.611,8960,1152112
+kv,write,8192,2,1,32,3497.199,478734.499,17111.781,1590.191,3957.487,4941.795,8960,1249280
+leveldb,write,8192,2,1,128,9116.582,122567.476,66836.654,1745.730,3172.701,4065.826,8960,1148464
+kv,write,8192,2,1,128,2235.546,172553.977,47475.000,2258.735,4930.054,8210.438,8960,1246208
+kv,write,512,3,1,1,1758.443,865236.584,591.746,1398.474,3392.474,5169.821,8960,77824
+leveldb,write,512,3,1,1,6980.016,1106699.580,462.637,1670.109,4648.675,12745.550,8960,81545
+kv,write,512,3,2,1,4289.811,605859.447,845.080,1879.808,5653.307,9339.984,8960,77824
+leveldb,write,512,3,2,1,16352.849,766780.094,667.727,2161.916,7778.531,14858.415,8960,78410
+kv,write,512,3,4,1,5105.461,522849.142,979.250,2836.849,11291.981,18214.550,8960,77824
+leveldb,write,512,3,4,1,12118.703,401593.256,1274.922,2681.924,7049.882,9951.845,8960,75749
+kv,write,512,3,8,1,1268.562,280958.015,1822.336,3824.746,8711.180,10752.032,8960,77824
+leveldb,write,512,3,8,1,8567.357,166316.534,3078.467,2255.805,4601.824,5942.710,8960,74116
+kv,write,8192,3,1,16,2709.035,701201.738,11682.800,1135.469,2736.175,4715.918,8960,1253376
+leveldb,write,8192,3,1,16,9536.169,682954.745,11994.938,1159.794,2424.284,3701.268,8960,1156976
+kv,write,8192,3,1,32,1749.667,332646.895,24626.714,1140.536,2020.882,4924.635,8960,1249280
+leveldb,write,8192,3,1,32,5067.482,320647.870,25548.275,1077.408,2605.823,3964.442,8960,1152112
+kv,write,8192,3,1,128,1108.058,88387.217,92683.086,1158.779,2244.238,3148.380,8960,1246208
+leveldb,write,8192,3,1,128,6011.557,101491.739,80715.929,1152.469,3856.076,7093.924,8960,1148464
+leveldb,write,512,4,1,1,8227.088,606706.335,843.901,903.802,2918.680,5080.581,8960,81545
+kv,write,512,4,1,1,1268.396,517305.077,989.745,700.997,3142.820,4802.806,8960,77824
+leveldb,write,512,4,2,1,8170.038,521879.234,981.070,1529.230,5032.400,7249.338,8960,78334
+kv,write,512,4,2,1,1534.298,590410.559,867.193,1693.159,5217.234,11687.114,8960,77824
+leveldb,write,512,4,4,1,6937.429,268964.857,1903.594,1889.356,3871.554,7534.742,8960,75806
+kv,write,512,4,4,1,1657.576,313895.495,1631.116,2233.171,4743.906,6284.878,8960,77824
+leveldb,write,512,4,8,1,9329.616,168810.321,3032.990,2417.816,3858.634,6134.480,8960,74059
+kv,write,512,4,8,1,1345.871,175528.905,2916.899,2580.287,4741.072,7735.756,8960,77824
+leveldb,write,8192,4,1,16,12051.651,917523.761,8928.379,1358.210,3695.517,8759.083,8960,1156976
+kv,write,8192,4,1,16,1419.546,1108311.365,7391.425,1517.227,5983.699,9590.795,8960,1253376
+leveldb,write,8192,4,1,32,7170.951,478323.698,17126.477,1533.095,3723.372,6022.553,8960,1152112
+kv,write,8192,4,1,32,2280.857,581438.414,14089.196,1868.006,4012.216,8718.119,8960,1249280
+leveldb,write,8192,4,1,128,9440.048,90028.124,90993.788,1303.210,2430.369,3022.455,8960,1148464
+kv,write,8192,4,1,128,1336.900,122185.916,67045.370,1648.761,3478.787,4080.271,8960,1246208
 </script>
 <script>
 'use strict';
@@ -461,6 +690,63 @@ function renderHttp(){
     groups.map((g,i)=>[counts[i],...['requests_s','p50_ms','p95_ms','p99_ms'].map(
       (k,j)=>fixed(median(g.map(r=>r[k])),j?3:2))]));
 }
+// The two Linux CSVs have distinct schemas and units.
+const study=el('study'), scenario=el('scenario'), stat=el('stat');
+const sourceCSV=()=>el(study.selectedIndex?'scaleData':'appsData').textContent;
+let cases;
+const appNotes={
+  sessions:'20,000 reads of 128 B values. 90% of requests draw from 128 hot keys among 8,192.',
+  catalog:'20,000 lookups across 4,096 keys with 1 KiB values and 10% misses.',
+  documents:'10,000 random reads across 512 keys with 8 KiB values.',
+  inventory:'1,000 operations on 2,048 keys with 70% reads, 20% synchronous puts and 10% deletes.'
+};
+function loadStudy(){
+  const s=study.selectedIndex;
+  const [header,...data]=sourceCSV().trim().split(/\r?\n/).map(line=>line.split(','));
+  cases=new Map();
+  for(const cols of data){
+    const r=Object.fromEntries(header.map((k,i)=>[k,cols[i]]));
+    if(s && (r.mode==='write'?3:+r.rows===100000?1:2)!==s) continue;
+    const name=s===0?r.profile[0].toUpperCase()+r.profile.slice(1):
+      s===3?r.threads+' writer'+(r.threads==='1'?'':'s')+' · batch '+r.batch:
+      ({random:'Random hits',hot:'Hot keys',miss:'Missing keys'})[r.mode]+' · '+r.threads+' reader'+(r.threads==='1'?'':'s');
+    if(!cases.has(name)) cases.set(name,[]);
+    cases.get(name).push(r);
+  }
+  scenario.replaceChildren(...Array.from(cases.keys(),k=>new Option(k,k)));
+  const stats=s?{rows_s:'Rows/s'}:{ops_s:'Operations/s'};
+  stats.p50_us='p50 (µs)';
+  if(s) stats.p95_us='p95 (µs)';
+  stats.p99_us='p99 (µs)';
+  if(s) Object.assign(stats,{open_us:'Open (ms)',peak_rss_kib:'Peak RSS (MiB)',db_bytes:'Files (MiB)'});
+  stat.replaceChildren(...Object.entries(stats).map(([k,v])=>new Option(v,k)));
+  showPair();
+}
+function showPair(){
+  const group=cases.get(scenario.value), k=stat.value, r=group[0];
+  const rate=k.endsWith('_s'), scale=({open_us:1000,peak_rss_kib:1024,db_bytes:1048576})[k]||1;
+  const fmt=x=>fixed(x,rate?0:3);
+  const [a,b]=['kv','leveldb'].map(engine=>[1,2,3,4].map(i=>
+    Number(group.find(row=>row.engine===engine && +row.trial===i)[k])/scale));
+  const x=median(a),y=median(b);
+  el('plotTitle').textContent=scenario.value+' · '+stat.selectedOptions[0].text;
+  el('linuxDirection').textContent=rate?'Higher throughput is better':k.endsWith('_us')?'Lower time is better':'Smaller footprint is better';
+  for(const [prefix,v] of [['kv',x],['ld',y]]){
+    el(prefix+'Num').textContent=fmt(v);
+    el(prefix+'Fill').style.width=100*v/(Math.max(x,y)||1)+'%';
+  }
+  const wins=a.filter((v,i)=>rate?v>b[i]:v<b[i]).length;
+  const ties=a.filter((v,i)=>v===b[i]).length;
+  el('pairCount').textContent='Pairs favoring KV-Store: '+wins+'/4 · LevelDB: '+(4-wins-ties)+'/4'+(ties?' · Tied: '+ties:'');
+  table('linuxTrials',['Trial','KV-Store','LevelDB'],a.map((v,i)=>[i+1,fmt(v),fmt(b[i])]));
+  el('caseNote').textContent=(r.profile?appNotes[r.profile]:
+    r.mode==='write'?r.rows+' rows inserted into an empty store. Latency is per request, including the entire batch. Batch 128 has only 64 requests per trial.':
+    '100,000 reads after 10,000 warm-up requests. Values are 128 B. '+({random:'Keys span the full dataset.',hot:'Reads target the first 128 keys.',miss:'Odd keys are guaranteed absent.'})[r.mode])+
+    (k==='peak_rss_kib'?' Peak process memory includes benchmark inputs and mapped pages.':k==='db_bytes'?' File sizes before close do not measure write amplification.':k==='open_us'?' Open time is measured separately from throughput.':'');
+}
+study.onchange=loadStudy;
+scenario.onchange=stat.onchange=showPair;
+loadStudy();
 function switchView(id){
   for(const b of el('views').children){
     const active=b.dataset.view===id;
@@ -469,14 +755,16 @@ function switchView(id){
   }
   if(id==='http') renderHttp();
 }
-for(const b of el('views').children) b.onclick=()=>switchView(b.dataset.view);
+for(const b of el('views').children) b.onclick=()=>{location.hash=b.dataset.view;route();};
 for(const b of el('methods').children) b.onclick=()=>{ method=b.dataset.method; renderHttp(); };
 el('measure').onchange=renderHttp;
-switchView(location.hash==='#http'?'http':'embedded');
+const route=()=>switchView(['#http','#embedded'].includes(location.hash)?location.hash.slice(1):'linux');
+window.addEventListener('hashchange',route);
+route();
 el('export').onclick=()=>{
   const link=document.createElement('a');
-  link.href=URL.createObjectURL(new Blob([el('http').hidden ? raw : httpRaw],{type:'text/csv;charset=utf-8'}));
-  link.download=el('http').hidden?'windows-indexed-reads.csv':'http-windows.csv';
+  link.href=URL.createObjectURL(new Blob([!el('linux').hidden?sourceCSV():el('http').hidden ? raw : httpRaw],{type:'text/csv;charset=utf-8'}));
+  link.download=!el('linux').hidden?(study.selectedIndex?'paired-scale.csv':'paired-apps.csv'):el('http').hidden?'windows-indexed-reads.csv':'http-windows.csv';
   link.click();
   setTimeout(()=>URL.revokeObjectURL(link.href),1000);
 };
