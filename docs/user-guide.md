@@ -1,6 +1,6 @@
 # KV-Store user guide
 
-[Project home](../README.md) · [CLI commands](../README.md#command-reference) · [C++ API](#embed-the-engine) · [Backups](#back-up-and-restore) · [Troubleshooting](#troubleshooting)
+[Project home](../README.md) · [CLI commands](kit-guide.md#command-reference) · [C++ API](#embed-the-engine) · [Backups](#back-up-and-restore) · [Troubleshooting](#troubleshooting)
 
 A database is a **directory**. Give KV-Store a path and it creates any missing directories. Use the same path again to reopen your data. Relative paths start from your terminal's current folder. A typo can open a new empty database, even on a read.
 
