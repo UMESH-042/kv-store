@@ -154,6 +154,29 @@ Run `kv DIRECTORY COMMAND`. Use `.\build\kv.exe` on Windows or `./build/kv` on L
 
 ## Benchmarks
 
+### KV-Store vs LevelDB on Linux
+
+**Access patterns changed the winner.** With 90% of session reads drawn from
+128 hot keys, KV-Store led in all four trials. LevelDB led in every catalog
+and document trial. These are single-caller medians for KV-Store `962428e`
+and the LevelDB 1.20 variant bundled with classic-level 3.0.0.
+
+| Synthetic workload | KV-Store ops/s | LevelDB ops/s | KV-Store wins |
+|---|---:|---:|---:|
+| Sessions, 8,192 keys, 128 B | 3,360,484 | 717,335 | 4/4 |
+| Catalog, 1 KiB, 10% misses | 311,580 | 412,856 | 0/4 |
+| Random documents, 8 KiB | 79,723 | 211,556 | 0/4 |
+| Inventory, 30% mutations | 3,455 | 2,840 | 2/4 |
+| Random hits, 1 million keys, 128 B | 263,556 | 233,476 | 3/4 |
+
+The million-key random test also shows the cost of preparing the index.
+Median open time was **356 ms vs 6 ms** and peak process memory was
+**177 vs 162 MiB**, including the driver. Lookup throughput excludes opening.
+The inventory trials split evenly, so there is no clear winner there.
+
+[All 23 cases, p99 latency and reproduction steps](docs/paired-linux.md) ·
+[Read and write trials](docs/paired-scale.csv) · [Application trials](docs/paired-apps.csv)
+
 ### Concurrent reads and cache changes
 
 In the Windows MSVC session trace, single-threaded lookup throughput rose
@@ -207,7 +230,7 @@ Record offsets and hash tags narrow the search inside a block. Buffered reads re
 
 **Scope.** One Windows machine, one application thread, warm reads after scanning all rosters, four paired trials, 1 MiB block caches and synchronous writes. LevelDB opened faster (13.71 ms vs 100.34 ms). Both verified every historical record and 4,000 arrivals after reopening. These measurements cover local embedded calls. [Run a small benchmark yourself](docs/user-guide.md#run-a-small-benchmark).
 
-### Does the result hold for other applications?
+### Earlier Linux application comparison
 
 The ranking changed with the workload. In a **separate Linux run** against the classic-level variant of LevelDB 1.20, repeated session reads favored KV-Store. LevelDB led on random 8 KiB values. The inventory ranking changed between runs. These are synthetic single-caller measurements.
 

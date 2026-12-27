@@ -11,6 +11,7 @@
 #else
 #include <leveldb/cache.h>
 #include <leveldb/db.h>
+#include <leveldb/write_batch.h>
 #include <leveldb/filter_policy.h>
 #endif
 
@@ -66,6 +67,13 @@ public:
         db.reset(handle);
     }
     void put(const string& id, const string& val) { check(db->Put(write,id,val)); }
+#ifndef KV_ROCKSDB
+    void put_batch(const std::vector<std::pair<string,string>>& rows) {
+        leveldb::WriteBatch batch;
+        for(const auto& r:rows) batch.Put(r.first,r.second);
+        check(db->Write(write,&batch));
+    }
+#endif
     void erase(const string& id) { check(db->Delete(write,id)); }
     Value get(const string& id) {
         string val;
